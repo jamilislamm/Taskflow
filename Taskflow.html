@@ -627,19 +627,28 @@
 
         const unscheduled = tasks.filter((t) => t.unscheduled);
         const now = new Date();
+        const isOccDone = (o) =>
+          o.task.recurrence
+            ? (o.task.completedOccurrences || []).includes(o.dateISO)
+            : o.task.completed;
+
         const overdue = displayOcc.filter((o) => {
           const end = new Date(o.end);
-          const done = o.task.recurrence
-            ? (o.task.completedOccurrences || []).includes(o.dateISO)
-            : o.task.completed;
-          return end < now && !done;
+          return end < now && !isOccDone(o);
         });
-        const upcoming = displayOcc.filter((o) => {
+
+        const nowTasks = displayOcc.filter((o) => {
+          const start = new Date(o.start);
           const end = new Date(o.end);
-          const done = o.task.recurrence
-            ? (o.task.completedOccurrences || []).includes(o.dateISO)
-            : o.task.completed;
-          return !(end < now && !done);
+          return start <= now && now <= end && !isOccDone(o);
+        });
+
+        const upcoming = displayOcc.filter((o) => {
+          const start = new Date(o.start);
+          const end = new Date(o.end);
+          const isOverdue = end < now && !isOccDone(o);
+          const isNow = start <= now && now <= end && !isOccDone(o);
+          return !isOverdue && !isNow;
         });
 
         return (
@@ -733,9 +742,28 @@
               </div>
             )}
 
+            {nowTasks.length > 0 && (
+              <div className="mb-4">
+                <div className="text-xs uppercase tracking-wider text-indigo-400 mb-2 font-semibold mt-4">
+                  Now ({nowTasks.length})
+                </div>
+                <div className="space-y-2">
+                  {nowTasks.map((o) => (
+                    <TaskRow
+                      key={o.taskId + "|" + o.dateISO}
+                      occ={o}
+                      onEdit={() => onEdit(o)}
+                      onToggle={() => onToggleComplete(o)}
+                      onUnschedule={() => onUnschedule(o)}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
             {upcoming.length > 0 && (
               <div className="space-y-2">
-                {overdue.length > 0 && (
+                {(overdue.length > 0 || nowTasks.length > 0) && (
                   <div className="text-xs uppercase tracking-wider text-gray-500 mb-2 font-semibold mt-4">
                     Upcoming
                   </div>
@@ -1234,12 +1262,15 @@
 
                   {isToday && (
                     <div
-                      className="absolute left-0 right-0 z-20 pointer-events-none"
+                      className="absolute left-0 right-0 z-30 pointer-events-none"
                       style={{ top: nowMin * PX_PER_MIN }}
                     >
-                      <div className="relative">
-                        <div className="absolute -left-1 -top-1 w-2.5 h-2.5 rounded-full bg-red-500"></div>
-                        <div className="h-px bg-red-500/70"></div>
+                      <div className="relative flex items-center">
+                        <div className="w-3 h-3 -ml-1.5 rounded-full bg-rose-500 border-2 border-white shadow-[0_0_8px_rgba(244,63,94,0.95)] flex-shrink-0" />
+                        <div className="flex-1 h-[2.5px] bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.9),0_1px_0_rgba(0,0,0,0.85)]" />
+                        <span className="mr-2 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold tracking-wide border border-white/40 shadow-md">
+                          NOW
+                        </span>
                       </div>
                     </div>
                   )}
@@ -1404,6 +1435,48 @@
         const [taskDate, setTaskDate] = useState(toISO(new Date(startSrc)));
         const [startTime, setStartTime] = useState(toHHMM(new Date(startSrc)));
         const [endTime, setEndTime] = useState(toHHMM(new Date(endSrc)));
+        const [durationMinInput, setDurationMinInput] = useState(() => {
+          const diffMin = Math.round(
+            (new Date(endSrc) - new Date(startSrc)) / 60000,
+          );
+          return diffMin > 0 ? diffMin : 30;
+        });
+
+        const addMinutesToHHMM = (hhmm, minsToAdd) => {
+          const [h, m] = hhmm.split(":").map(Number);
+          if (Number.isNaN(h) || Number.isNaN(m)) return hhmm;
+          const total = Math.min(
+            23 * 60 + 59,
+            Math.max(0, h * 60 + m + minsToAdd),
+          );
+          return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
+        };
+
+        const handleStartTimeChange = (newStart) => {
+          setStartTime(newStart);
+          const mins = parseInt(durationMinInput, 10);
+          if (!Number.isNaN(mins) && mins > 0) {
+            setEndTime(addMinutesToHHMM(newStart, mins));
+          }
+        };
+
+        const handleDurationChange = (rawVal) => {
+          setDurationMinInput(rawVal);
+          const mins = parseInt(rawVal, 10);
+          if (!Number.isNaN(mins) && mins > 0 && startTime) {
+            setEndTime(addMinutesToHHMM(startTime, mins));
+          }
+        };
+
+        const handleEndTimeChange = (newEnd) => {
+          setEndTime(newEnd);
+          const [sh, sm] = startTime.split(":").map(Number);
+          const [eh, em] = newEnd.split(":").map(Number);
+          if (![sh, sm, eh, em].some(Number.isNaN)) {
+            const diff = eh * 60 + em - (sh * 60 + sm);
+            if (diff > 0) setDurationMinInput(diff);
+          }
+        };
 
         const initialMode = task?.recurrence
           ? task.recurrence.rules.length > 1
@@ -1762,39 +1835,76 @@
 
                 {/* DATE & START/END TIME — ALWAYS VISIBLE */}
                 {recurMode !== "advanced" && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div>
-                      <label className="text-xs text-gray-400 font-medium mb-1.5 block">
-                        Date *
-                      </label>
-                      <input
-                        type="date"
-                        value={taskDate}
-                        onChange={(e) => setTaskDate(e.target.value)}
-                        className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
-                      />
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                      <div>
+                        <label className="text-xs text-gray-400 font-medium mb-1.5 block">
+                          Date *
+                        </label>
+                        <input
+                          type="date"
+                          value={taskDate}
+                          onChange={(e) => setTaskDate(e.target.value)}
+                          className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs text-gray-400 font-medium mb-1.5 block">
+                          Start Time *
+                        </label>
+                        <input
+                          type="time"
+                          value={startTime}
+                          onChange={(e) =>
+                            handleStartTimeChange(e.target.value)
+                          }
+                          className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs text-gray-400 font-medium mb-1.5 block">
+                          Duration (min)
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          max="1440"
+                          value={durationMinInput}
+                          onChange={(e) => handleDurationChange(e.target.value)}
+                          placeholder="e.g. 25"
+                          className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs text-gray-400 font-medium mb-1.5 block">
+                          End Time *
+                        </label>
+                        <input
+                          type="time"
+                          value={endTime}
+                          onChange={(e) => handleEndTimeChange(e.target.value)}
+                          className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="text-xs text-gray-400 font-medium mb-1.5 block">
-                        Start Time *
-                      </label>
-                      <input
-                        type="time"
-                        value={startTime}
-                        onChange={(e) => setStartTime(e.target.value)}
-                        className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs text-gray-400 font-medium mb-1.5 block">
-                        End Time *
-                      </label>
-                      <input
-                        type="time"
-                        value={endTime}
-                        onChange={(e) => setEndTime(e.target.value)}
-                        className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
-                      />
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[11px] text-gray-500">
+                        Quick min:
+                      </span>
+                      {[5, 10, 15, 20, 25, 30, 45, 60].map((m) => (
+                        <button
+                          type="button"
+                          key={m}
+                          onClick={() => handleDurationChange(m)}
+                          className={`text-[11px] px-2 py-0.5 rounded transition ${
+                            Number(durationMinInput) === m
+                              ? "bg-indigo-600 text-white"
+                              : "bg-white/5 hover:bg-white/10 text-gray-300"
+                          }`}
+                        >
+                          {m}m
+                        </button>
+                      ))}
                     </div>
                   </div>
                 )}
@@ -2502,6 +2612,41 @@
 
         const handleScopeSelect = (scope) => {
           const { task, dateISO, changes } = pendingScope;
+
+          if (scope === "this" && changes?.startDateTime) {
+            const targetDateISO = toISO(new Date(changes.startDateTime));
+            if (targetDateISO !== dateISO) {
+              const targetDayStart = startOfDay(
+                new Date(targetDateISO + "T00:00:00"),
+              );
+              const targetDayEnd = endOfDay(
+                new Date(targetDateISO + "T00:00:00"),
+              );
+              const sameDayOccs = expandTask(
+                task,
+                addDays(targetDayStart, -1),
+                addDays(targetDayEnd, 1),
+              ).filter(
+                (o) =>
+                  o.dateISO === targetDateISO &&
+                  (o.originalDateISO || o.dateISO) !== dateISO,
+              );
+
+              if (sameDayOccs.length > 0) {
+                setPendingScope(null);
+                pushToast(
+                  "Duplicate not allowed",
+                  `${task.title} already has a session on ${targetDateISO}. Choose an empty date.`,
+                  "warn",
+                );
+                alert(
+                  `"${task.title}" already exists on ${targetDateISO}. A recurring task cannot duplicate on the same day.`,
+                );
+                return;
+              }
+            }
+          }
+
           setPendingScope(null);
           applyEdit(task.id, dateISO, changes, scope);
           pushToast(
