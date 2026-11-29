@@ -311,7 +311,8 @@
         const all = generateAllOccurrences(task, lookbackFrom) || [];
         return all.filter((o) => {
           const s = new Date(o.start);
-          return s >= from && s <= to;
+          const e = new Date(o.end);
+          return s <= to && e >= from;
         });
       }
 
@@ -895,16 +896,32 @@
           return occ;
         }, [tasks, date]);
 
-        // Compute side-by-side lanes for overlapping occurrences
+        // Compute side-by-side lanes for overlapping occurrences (including overnight)
         const laidOutOccurrences = useMemo(() => {
           if (occurrences.length === 0) return [];
+          const dayStartMs = dayFrom.getTime();
+          const dayEndMs = dayTo.getTime();
           const items = occurrences.map((o) => {
             const s = new Date(o.start);
             const en = new Date(o.end);
+            const clampedStart = new Date(Math.max(s.getTime(), dayStartMs));
+            const isSameEndDay = toISO(en) === toISO(date);
+            const clampedEnd =
+              en.getTime() > dayEndMs || !isSameEndDay
+                ? new Date(dayEndMs)
+                : en;
+            const startMin =
+              clampedStart.getHours() * 60 + clampedStart.getMinutes();
+            const rawEndMin =
+              clampedEnd.getHours() * 60 + clampedEnd.getMinutes();
+            const endMin =
+              clampedEnd.getTime() >= dayEndMs - 1000 && !isSameEndDay
+                ? 1440
+                : Math.max(startMin + 15, rawEndMin);
             return {
               occ: o,
-              startMin: s.getHours() * 60 + s.getMinutes(),
-              endMin: en.getHours() * 60 + en.getMinutes(),
+              startMin,
+              endMin,
             };
           });
           items.sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
@@ -1442,13 +1459,18 @@
           return diffMin > 0 ? diffMin : 30;
         });
 
+        const isNextDayEnd = useMemo(() => {
+          if (!startTime || !endTime) return false;
+          const [sh, sm] = startTime.split(":").map(Number);
+          const [eh, em] = endTime.split(":").map(Number);
+          if ([sh, sm, eh, em].some(Number.isNaN)) return false;
+          return eh * 60 + em <= sh * 60 + sm;
+        }, [startTime, endTime]);
+
         const addMinutesToHHMM = (hhmm, minsToAdd) => {
           const [h, m] = hhmm.split(":").map(Number);
           if (Number.isNaN(h) || Number.isNaN(m)) return hhmm;
-          const total = Math.min(
-            23 * 60 + 59,
-            Math.max(0, h * 60 + m + minsToAdd),
-          );
+          const total = (((h * 60 + m + minsToAdd) % 1440) + 1440) % 1440;
           return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
         };
 
@@ -1473,7 +1495,8 @@
           const [sh, sm] = startTime.split(":").map(Number);
           const [eh, em] = newEnd.split(":").map(Number);
           if (![sh, sm, eh, em].some(Number.isNaN)) {
-            const diff = eh * 60 + em - (sh * 60 + sm);
+            let diff = eh * 60 + em - (sh * 60 + sm);
+            if (diff <= 0) diff += 1440;
             if (diff > 0) setDurationMinInput(diff);
           }
         };
@@ -1598,19 +1621,17 @@
           if (recurMode === "one-off") {
             masterStart = new Date(taskDate + "T" + startTime);
             masterEnd = new Date(taskDate + "T" + endTime);
-            if (masterEnd <= masterStart)
-              return alert(
-                "End time must be after start time on the same date",
-              );
+            if (masterEnd <= masterStart) {
+              masterEnd = addDays(masterEnd, 1);
+            }
           } else if (recurMode === "recurring") {
             if (repeatDays.length === 0)
               return alert("Pick at least one day to repeat");
             const baseStart = new Date(taskDate + "T" + startTime);
-            const baseEnd = new Date(taskDate + "T" + endTime);
-            if (baseEnd <= baseStart)
-              return alert(
-                "End time must be after start time on the same date",
-              );
+            let baseEnd = new Date(taskDate + "T" + endTime);
+            if (baseEnd <= baseStart) {
+              baseEnd = addDays(baseEnd, 1);
+            }
             const durationMin = Math.max(15, (baseEnd - baseStart) / 60000);
             masterStart = baseStart;
             masterEnd = baseEnd;
@@ -1885,6 +1906,11 @@
                           onChange={(e) => handleEndTimeChange(e.target.value)}
                           className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
                         />
+                        {isNextDayEnd && (
+                          <span className="text-[10px] text-indigo-300 mt-1 block">
+                            Next day (overnight)
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 flex-wrap">
