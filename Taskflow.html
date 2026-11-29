@@ -1,0 +1,2442 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TaskFlow</title>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      html,
+      body,
+      #root {
+        height: 100%;
+      }
+      body {
+        background: #0a0a0f;
+        color: #fff;
+        font-family:
+          ui-sans-serif,
+          system-ui,
+          -apple-system,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+      }
+      ::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+      ::-webkit-scrollbar-track {
+        background: transparent;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: #2a2a35;
+        border-radius: 4px;
+      }
+      input[type="date"],
+      input[type="time"],
+      input[type="number"],
+      select {
+        color-scheme: dark;
+      }
+      select option {
+        background: #1a1a24;
+        color: #e5e7eb;
+      }
+      @keyframes fadeIn {
+        from {
+          opacity: 0;
+          transform: translateY(4px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+      @keyframes slideIn {
+        from {
+          opacity: 0;
+          transform: translateY(20px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+      .anim-fade {
+        animation: fadeIn 0.2s ease-out;
+      }
+      .anim-slide {
+        animation: slideIn 0.25s ease-out;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="text/babel">
+      const { useState, useEffect, useMemo, useRef, useCallback } = React;
+
+      /* ============ UTILS ============ */
+      const pad = (n) => String(n).padStart(2, "0");
+      const toISO = (d) =>
+        `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      const toHHMM = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      const startOfDay = (d) => {
+        const x = new Date(d);
+        x.setHours(0, 0, 0, 0);
+        return x;
+      };
+      const endOfDay = (d) => {
+        const x = new Date(d);
+        x.setHours(23, 59, 59, 999);
+        return x;
+      };
+      const addDays = (d, n) => {
+        const x = new Date(d);
+        x.setDate(x.getDate() + n);
+        return x;
+      };
+      const addYears = (d, n) => {
+        const x = new Date(d);
+        x.setFullYear(x.getFullYear() + n);
+        return x;
+      };
+      const startOfWeek = (d) => {
+        const x = startOfDay(d);
+        const dow = x.getDay();
+        const diff = (dow + 1) % 7;
+        return addDays(x, -diff);
+      };
+      const fmtTime = (s) => {
+        const d = new Date(s);
+        let h = d.getHours();
+        const m = pad(d.getMinutes());
+        const ap = h >= 12 ? "PM" : "AM";
+        h = h % 12 || 12;
+        return `${h}:${m} ${ap}`;
+      };
+      const fmtDate = (s) =>
+        new Date(s).toLocaleDateString("en-US", {
+          weekday: "short",
+          month: "short",
+          day: "numeric",
+        });
+      const fmtDateLong = (s) =>
+        new Date(s).toLocaleDateString("en-US", {
+          weekday: "long",
+          month: "long",
+          day: "numeric",
+          year: "numeric",
+        });
+      const hourLabel = (h) => {
+        const ap = h >= 12 ? "PM" : "AM";
+        const hh = h % 12 || 12;
+        return `${hh} ${ap}`;
+      };
+      const uid = () => Math.random().toString(36).slice(2, 10);
+      const DAYS = [
+        { v: 6, l: "Sat" },
+        { v: 0, l: "Sun" },
+        { v: 1, l: "Mon" },
+        { v: 2, l: "Tue" },
+        { v: 3, l: "Wed" },
+        { v: 4, l: "Thu" },
+        { v: 5, l: "Fri" },
+      ];
+      const PALETTE = [
+        "#6366f1",
+        "#8b5cf6",
+        "#ec4899",
+        "#ef4444",
+        "#f59e0b",
+        "#10b981",
+        "#06b6d4",
+        "#3b82f6",
+        "#a855f7",
+        "#84cc16",
+        "#f97316",
+        "#14b8a6",
+      ];
+
+      /* ============ RECURRENCE ENGINE ============ */
+      function generateAllOccurrences(task, startFrom = null, limit = 2000) {
+        const r = task.recurrence;
+        if (!r) return null;
+        const masterStart = new Date(task.startDateTime);
+        const intervalUnit = r.intervalUnit || "week";
+        const interval = Math.max(1, r.interval || 1);
+        const beforeEnd =
+          r.endType === "on" && r.endOn
+            ? new Date(r.endOn + "T23:59:59")
+            : null;
+        const occ = [];
+        const hardLimit = beforeEnd || addYears(masterStart, 3);
+        const fromDay = startFrom ? startOfDay(startFrom) : null;
+        let cur = startOfDay(masterStart);
+        let guard = 0;
+        while (cur <= hardLimit && occ.length < limit && guard < 5000) {
+          guard++;
+          const dateISO = toISO(cur);
+          const dow = cur.getDay();
+          if (intervalUnit === "month") {
+            const months =
+              (cur.getFullYear() - masterStart.getFullYear()) * 12 +
+              (cur.getMonth() - masterStart.getMonth());
+            if (
+              months >= 0 &&
+              months % interval === 0 &&
+              cur.getDate() === masterStart.getDate()
+            ) {
+              for (const rule of r.rules) {
+                const [h, m] = rule.startTime.split(":").map(Number);
+                const start = new Date(cur);
+                start.setHours(h, m, 0, 0);
+                const end = new Date(
+                  start.getTime() + rule.durationMinutes * 60000,
+                );
+                if (!fromDay || start >= fromDay) {
+                  occ.push({ dateISO, start, end });
+                }
+              }
+            }
+          } else {
+            let ok = true;
+            if (intervalUnit === "day") {
+              const diff = Math.round(
+                (startOfDay(cur) - startOfDay(masterStart)) / 86400000,
+              );
+              ok = diff >= 0 && diff % interval === 0;
+            } else if (intervalUnit === "week") {
+              const ws = startOfWeek(masterStart);
+              const wc = startOfWeek(cur);
+              const weeks = Math.round((wc - ws) / (7 * 86400000));
+              ok = weeks >= 0 && weeks % interval === 0;
+            }
+            if (ok) {
+              for (const rule of r.rules) {
+                if (!rule.daysOfWeek.includes(dow)) continue;
+                const [h, m] = rule.startTime.split(":").map(Number);
+                const start = new Date(cur);
+                start.setHours(h, m, 0, 0);
+                const end = new Date(
+                  start.getTime() + rule.durationMinutes * 60000,
+                );
+                if (!fromDay || start >= fromDay) {
+                  occ.push({ dateISO, start, end });
+                }
+              }
+            }
+          }
+          cur = addDays(cur, 1);
+        }
+        return occ
+          .filter((o) => !task.exceptions?.includes(o.dateISO))
+          .map((o) => {
+            const ov = task.overrides?.[o.dateISO];
+            return {
+              taskId: task.id,
+              dateISO: o.dateISO,
+              start: ov?.startDateTime || o.start.toISOString(),
+              end: ov?.endDateTime || o.end.toISOString(),
+              task: { ...task, ...(ov || {}) },
+              isOverride: !!ov,
+            };
+          });
+      }
+
+      function expandTask(task, from, to) {
+        if (!task.recurrence) {
+          const s = new Date(task.startDateTime);
+          if (s >= from && s <= to) {
+            const dateISO = toISO(s);
+            if (task.exceptions?.includes(dateISO)) return [];
+            const ov = task.overrides?.[dateISO];
+            return [
+              {
+                taskId: task.id,
+                dateISO,
+                start: ov?.startDateTime || task.startDateTime,
+                end: ov?.endDateTime || task.endDateTime,
+                task: { ...task, ...(ov || {}) },
+                isOverride: !!ov,
+              },
+            ];
+          }
+          return [];
+        }
+        const all = generateAllOccurrences(task, from) || [];
+        return all.filter((o) => {
+          const s = new Date(o.start);
+          return s >= from && s <= to;
+        });
+      }
+
+      // Get the next uncompleted occurrence of a task (>= fromDate)
+      function getNextOccurrence(task, fromDate) {
+        if (!task.recurrence) {
+          const d = toISO(new Date(task.startDateTime));
+          if (task.exceptions?.includes(d)) return null;
+          const ov = task.overrides?.[d];
+          return {
+            taskId: task.id,
+            dateISO: d,
+            start: ov?.startDateTime || task.startDateTime,
+            end: ov?.endDateTime || task.endDateTime,
+            task: { ...task, ...(ov || {}) },
+            isOverride: !!ov,
+          };
+        }
+        const from = startOfDay(fromDate);
+        const all = generateAllOccurrences(task, from) || [];
+        for (const o of all) {
+          if (new Date(o.start) < from) continue;
+          const done = (task.completedOccurrences || []).includes(o.dateISO);
+          if (!done) return o;
+        }
+        return null;
+      }
+
+      // Normalize changes coming from timeline drag: if only start/end changed, update rule times too
+      function normalizeChanges(original, changes) {
+        if (!original.recurrence) return changes;
+        if (changes.recurrence !== undefined) return changes; // full config provided (from modal)
+        if (!changes.startDateTime || !changes.endDateTime) return changes;
+
+        const newStart = new Date(changes.startDateTime);
+        const newEnd = new Date(changes.endDateTime);
+        const durationMin = Math.max(15, (newEnd - newStart) / 60000);
+        const newStartTime = toHHMM(newStart);
+
+        const newRules = original.recurrence.rules.map((r) => ({
+          ...r,
+          startTime: newStartTime,
+          durationMinutes: durationMin,
+        }));
+
+        return {
+          ...changes,
+          recurrence: { ...original.recurrence, rules: newRules },
+        };
+      }
+
+      /* ============ STORE HOOK ============ */
+      function useLocalStorage(key, initial) {
+        const [value, setValue] = useState(() => {
+          try {
+            const raw = localStorage.getItem(key);
+            return raw ? JSON.parse(raw) : initial;
+          } catch (e) {
+            console.error("localStorage load failed:", e);
+            return initial;
+          }
+        });
+        const [hasError, setHasError] = useState(false);
+        useEffect(() => {
+          try {
+            localStorage.setItem(key, JSON.stringify(value));
+            setHasError(false);
+          } catch (e) {
+            console.error("localStorage save failed:", e);
+            setHasError(true);
+          }
+        }, [key, value]);
+        return [value, setValue, hasError];
+      }
+
+      /* ============ ICONS ============ */
+      const Icon = ({ name, className = "w-4 h-4" }) => {
+        const paths = {
+          check: "M5 13l4 4L19 7",
+          edit: "M11 5h6a2 2 0 012 2v6m-8 8H5a2 2 0 01-2-2v-6M9 15l10-10a2 2 0 112.83 2.83L12 17.83l-4 1 1-4z",
+          trash:
+            "M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6M1 7h22M9 7V4a1 1 0 011-1h4a1 1 0 011 1v3",
+          left: "M15 19l-7-7 7-7",
+          right: "M9 5l7 7-7 7",
+          plus: "M12 4v16m8-8H4",
+          bell: "M15 17h5l-1.4-1.4A2 2 0 0118 14.2V11a6 6 0 10-12 0v3.2c0 .5-.2 1-.6 1.4L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9",
+          repeat:
+            "M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15",
+          close: "M6 18L18 6M6 6l12 12",
+          calendar:
+            "M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z",
+          warn: "M12 9v3m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z",
+        };
+        return (
+          <svg
+            className={className}
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth="2"
+              d={paths[name]}
+            />
+          </svg>
+        );
+      };
+
+      /* ============ TOP BAR ============ */
+      function TopBar({ view, setView, onNewTask }) {
+        return (
+          <div className="flex items-center gap-4 px-6 py-3 border-b border-white/5 bg-[#0f0f13]/90 backdrop-blur sticky top-0 z-30">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 to-purple-600 grid place-items-center text-white font-bold text-sm">
+                TF
+              </div>
+              <span className="text-base font-semibold">TaskFlow</span>
+            </div>
+            <div className="flex-1" />
+            <div className="flex bg-white/5 rounded-lg p-1">
+              <button
+                onClick={() => setView("task")}
+                className={`px-4 py-1.5 rounded-md text-sm font-medium transition ${view === "task" ? "bg-indigo-600 text-white" : "text-gray-400 hover:text-white"}`}
+              >
+                Tasks
+              </button>
+              <button
+                onClick={() => setView("timeline")}
+                className={`px-4 py-1.5 rounded-md text-sm font-medium transition ${view === "timeline" ? "bg-indigo-600 text-white" : "text-gray-400 hover:text-white"}`}
+              >
+                Timeline
+              </button>
+            </div>
+            <button
+              onClick={() => onNewTask(null)}
+              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium flex items-center gap-1.5"
+            >
+              <Icon name="plus" className="w-4 h-4" /> New Task
+            </button>
+          </div>
+        );
+      }
+
+      /* ============ TASK ROW ============ */
+      function TaskRow({ occ, onEdit, onToggle, onUnschedule, conflict }) {
+        const now = new Date();
+        const start = new Date(occ.start);
+        const end = new Date(occ.end);
+        const isPast = end < now;
+        const isActive = start <= now && now <= end;
+        const isFuture = start > now;
+        const isCompleted = occ.task.recurrence
+          ? (occ.task.completedOccurrences || []).includes(occ.dateISO)
+          : occ.task.completed;
+
+        const baseCls =
+          "group relative flex items-center gap-3 rounded-xl border px-4 py-3 transition anim-fade cursor-pointer";
+        let stateCls = "bg-white/[0.03] border-white/5 hover:bg-white/[0.06]";
+        if (isCompleted) stateCls = "bg-white/[0.02] border-white/5 opacity-60";
+        else if (isPast)
+          stateCls =
+            "bg-red-500/[0.04] border-red-500/20 hover:bg-red-500/[0.08]";
+        else if (isActive)
+          stateCls =
+            "bg-indigo-500/[0.08] border-indigo-500/30 ring-1 ring-indigo-500/20";
+        else if (isFuture)
+          stateCls = "bg-white/[0.03] border-white/5 hover:bg-white/[0.06]";
+        if (conflict && !isCompleted)
+          stateCls += " ring-2 ring-orange-500/50 !border-orange-500/40";
+
+        return (
+          <div onClick={onEdit} className={`${baseCls} ${stateCls}`}>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggle();
+              }}
+              className={`w-5 h-5 rounded-md border-2 flex-shrink-0 grid place-items-center transition ${isCompleted ? "bg-emerald-500 border-emerald-500" : "border-white/20 hover:border-white/40"}`}
+            >
+              {isCompleted && (
+                <Icon name="check" className="w-3 h-3 text-white" />
+              )}
+            </button>
+            <div
+              className="w-1 h-8 rounded-full flex-shrink-0"
+              style={{ background: occ.task.color || "#6366f1" }}
+            />
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span
+                  className={`text-sm font-medium truncate ${isCompleted ? "line-through text-gray-500" : isPast ? "text-red-300" : "text-white"}`}
+                >
+                  {occ.task.title}
+                </span>
+                {occ.task.recurrence && (
+                  <Icon name="repeat" className="w-3 h-3 text-gray-500" />
+                )}
+                {(occ.task.reminders || []).length > 0 && (
+                  <Icon name="bell" className="w-3 h-3 text-gray-500" />
+                )}
+                {isActive && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500 text-white font-semibold">
+                    NOW
+                  </span>
+                )}
+                {isPast && !isCompleted && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 font-semibold">
+                    OVERDUE
+                  </span>
+                )}
+                {occ.isOverride && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">
+                    edited
+                  </span>
+                )}
+                {conflict && !isCompleted && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-300 font-semibold">
+                    ⚠ CONFLICT
+                  </span>
+                )}
+              </div>
+              <div
+                className={`text-xs mt-0.5 ${isPast ? "text-red-400/70" : "text-gray-500"}`}
+              >
+                {fmtTime(occ.start)} – {fmtTime(occ.end)} · {fmtDate(occ.start)}
+              </div>
+            </div>
+            <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition">
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUnschedule();
+                }}
+                className="p-1.5 rounded hover:bg-white/10 text-gray-500 hover:text-amber-400"
+                title="Unschedule"
+              >
+                <Icon name="calendar" className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEdit();
+                }}
+                className="p-1.5 rounded hover:bg-white/10 text-gray-500 hover:text-white"
+              >
+                <Icon name="edit" className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        );
+      }
+
+      /* ============ TASK VIEW ============ */
+      function TaskView({
+        tasks,
+        date,
+        setDate,
+        onEdit,
+        onToggleComplete,
+        onUnschedule,
+        onReschedule,
+      }) {
+        const [mode, setMode] = useState("today"); // 'today' | 'all'
+
+        const goPrev = () => setDate(addDays(date, -1));
+        const goNext = () => setDate(addDays(date, 1));
+        const goToday = () => {
+          setDate(new Date());
+          setMode("today");
+        };
+
+        const displayOcc = useMemo(() => {
+          if (mode === "today") {
+            const from = startOfDay(date);
+            const to = endOfDay(date);
+            const occ = [];
+            for (const t of tasks) {
+              if (t.unscheduled) continue;
+              occ.push(...expandTask(t, from, to));
+            }
+            occ.sort((a, b) => new Date(a.start) - new Date(b.start));
+            return occ;
+          }
+          // "All" mode: one occurrence per unique task
+          const results = [];
+          const todayStart = startOfDay(new Date());
+          for (const t of tasks) {
+            if (t.unscheduled) continue;
+            if (!t.recurrence) {
+              const d = toISO(new Date(t.startDateTime));
+              if (t.exceptions?.includes(d)) continue;
+              const ov = t.overrides?.[d];
+              results.push({
+                taskId: t.id,
+                dateISO: d,
+                start: ov?.startDateTime || t.startDateTime,
+                end: ov?.endDateTime || t.endDateTime,
+                task: { ...t, ...(ov || {}) },
+                isOverride: !!ov,
+              });
+            } else {
+              const next = getNextOccurrence(t, todayStart);
+              if (next) results.push(next);
+            }
+          }
+          results.sort((a, b) => new Date(a.start) - new Date(b.start));
+          return results;
+        }, [tasks, date, mode]);
+
+        const unscheduled = tasks.filter((t) => t.unscheduled);
+        const now = new Date();
+        const overdue = displayOcc.filter((o) => {
+          const end = new Date(o.end);
+          const done = o.task.recurrence
+            ? (o.task.completedOccurrences || []).includes(o.dateISO)
+            : o.task.completed;
+          return end < now && !done;
+        });
+        const upcoming = displayOcc.filter((o) => {
+          const end = new Date(o.end);
+          const done = o.task.recurrence
+            ? (o.task.completedOccurrences || []).includes(o.dateISO)
+            : o.task.completed;
+          return !(end < now && !done);
+        });
+
+        const conflictKeys = useMemo(() => {
+          const keys = new Set();
+          for (let i = 0; i < displayOcc.length; i++) {
+            for (let j = i + 1; j < displayOcc.length; j++) {
+              const a = displayOcc[i];
+              const b = displayOcc[j];
+              const aStart = new Date(a.start).getTime();
+              const aEnd = new Date(a.end).getTime();
+              const bStart = new Date(b.start).getTime();
+              const bEnd = new Date(b.end).getTime();
+              if (aStart < bEnd && bStart < aEnd) {
+                keys.add(a.taskId + "|" + a.dateISO);
+                keys.add(b.taskId + "|" + b.dateISO);
+              }
+            }
+          }
+          return keys;
+        }, [displayOcc]);
+
+        return (
+          <div className="max-w-4xl mx-auto px-4 md:px-6 py-6">
+            <div className="flex items-center gap-3 mb-5 flex-wrap">
+              <div className="flex bg-white/5 rounded-lg p-1">
+                <button
+                  onClick={() => setMode("today")}
+                  className={`px-4 py-1.5 rounded-md text-sm font-medium transition ${mode === "today" ? "bg-indigo-600 text-white" : "text-gray-400 hover:text-white"}`}
+                >
+                  Today
+                </button>
+                <button
+                  onClick={() => setMode("all")}
+                  className={`px-4 py-1.5 rounded-md text-sm font-medium transition ${mode === "all" ? "bg-indigo-600 text-white" : "text-gray-400 hover:text-white"}`}
+                >
+                  All
+                </button>
+              </div>
+              <div className="flex-1" />
+              {mode === "today" && (
+                <>
+                  <button
+                    onClick={goPrev}
+                    className="p-2 rounded-lg bg-white/5 hover:bg-white/10"
+                  >
+                    <Icon name="left" className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={goNext}
+                    className="p-2 rounded-lg bg-white/5 hover:bg-white/10"
+                  >
+                    <Icon name="right" className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={goToday}
+                    className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-medium"
+                  >
+                    Today
+                  </button>
+                  <input
+                    type="date"
+                    value={toISO(date)}
+                    onChange={(e) =>
+                      setDate(new Date(e.target.value + "T00:00:00"))
+                    }
+                    className="bg-white/5 border border-white/10 rounded-lg px-3 py-1.5 text-sm"
+                  />
+                </>
+              )}
+            </div>
+
+            <div className="flex items-baseline justify-between mb-3">
+              <h2 className="text-lg font-semibold text-white">
+                {mode === "today" ? fmtDateLong(date) : "All Tasks"}
+              </h2>
+              <span className="text-xs text-gray-500">
+                {displayOcc.length} task{displayOcc.length !== 1 ? "s" : ""}
+              </span>
+            </div>
+
+            {displayOcc.length === 0 && (
+              <div className="text-center py-12 rounded-2xl border border-dashed border-white/10 bg-white/[0.01]">
+                <div className="text-gray-500 text-sm">
+                  No tasks {mode === "today" ? "for this day" : "yet"}
+                </div>
+                <div className="text-gray-600 text-xs mt-1">
+                  {mode === "today"
+                    ? 'Try a different date or switch to "All"'
+                    : 'Click "+ New Task" to get started'}
+                </div>
+              </div>
+            )}
+
+            {overdue.length > 0 && (
+              <div className="mb-4">
+                <div className="text-xs uppercase tracking-wider text-red-400/70 mb-2 font-semibold">
+                  Overdue ({overdue.length})
+                </div>
+                <div className="space-y-2">
+                  {overdue.map((o) => (
+                    <TaskRow
+                      key={o.taskId + "|" + o.dateISO}
+                      occ={o}
+                      onEdit={() => onEdit(o)}
+                      onToggle={() => onToggleComplete(o)}
+                      onUnschedule={() => onUnschedule(o)}
+                      conflict={conflictKeys.has(o.taskId + "|" + o.dateISO)}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {upcoming.length > 0 && (
+              <div className="space-y-2">
+                {overdue.length > 0 && (
+                  <div className="text-xs uppercase tracking-wider text-gray-500 mb-2 font-semibold mt-4">
+                    Upcoming
+                  </div>
+                )}
+                {upcoming.map((o) => (
+                  <TaskRow
+                    key={o.taskId + "|" + o.dateISO}
+                    occ={o}
+                    onEdit={() => onEdit(o)}
+                    onToggle={() => onToggleComplete(o)}
+                    onUnschedule={() => onUnschedule(o)}
+                    conflict={conflictKeys.has(o.taskId + "|" + o.dateISO)}
+                  />
+                ))}
+              </div>
+            )}
+
+            {unscheduled.length > 0 && (
+              <div className="mt-8 pt-6 border-t border-white/5">
+                <div className="text-xs uppercase tracking-wider text-amber-400/70 mb-2 font-semibold">
+                  Unscheduled ({unscheduled.length})
+                </div>
+                <div className="space-y-2">
+                  {unscheduled.map((t) => (
+                    <div
+                      key={t.id}
+                      className="flex items-center gap-3 rounded-xl border border-amber-500/20 bg-amber-500/[0.04] px-4 py-3"
+                    >
+                      <div
+                        className="w-1 h-8 rounded-full"
+                        style={{ background: t.color }}
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm font-medium text-white truncate">
+                          {t.title}
+                        </div>
+                        <div className="text-xs text-gray-500 mt-0.5">
+                          Parked — not on timeline
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => onReschedule(t)}
+                        className="text-xs px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-medium"
+                      >
+                        Schedule
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      /* ============ TIMELINE VIEW ============ */
+      function TimelineView({
+        tasks,
+        setTasks,
+        date,
+        setDate,
+        onCreate,
+        onEditOcc,
+        onScopeEdit,
+      }) {
+        const HOUR_H = 60;
+        const gridRef = useRef(null);
+        const scrollRef = useRef(null);
+        const [drag, setDrag] = useState(null);
+        const [selecting, setSelecting] = useState(null);
+
+        useEffect(() => {
+          if (scrollRef.current) {
+            const now = new Date();
+            const target = Math.max(0, (now.getHours() - 2) * HOUR_H);
+            scrollRef.current.scrollTop = target;
+          }
+        }, []);
+
+        const dayFrom = startOfDay(date);
+        const dayTo = endOfDay(date);
+        const occurrences = useMemo(() => {
+          const occ = [];
+          for (const t of tasks) {
+            if (t.unscheduled) continue;
+            occ.push(...expandTask(t, dayFrom, dayTo));
+          }
+          return occ;
+        }, [tasks, date]);
+
+        // Compute side-by-side lanes for overlapping occurrences
+        const laidOutOccurrences = useMemo(() => {
+          if (occurrences.length === 0) return [];
+          const items = occurrences.map((o) => {
+            const s = new Date(o.start);
+            const en = new Date(o.end);
+            return {
+              occ: o,
+              startMin: s.getHours() * 60 + s.getMinutes(),
+              endMin: en.getHours() * 60 + en.getMinutes(),
+            };
+          });
+          items.sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+          const clusters = [];
+          let current = [];
+          let clusterEnd = -1;
+          for (const item of items) {
+            if (current.length === 0) {
+              current.push(item);
+              clusterEnd = item.endMin;
+            } else if (item.startMin < clusterEnd) {
+              current.push(item);
+              clusterEnd = Math.max(clusterEnd, item.endMin);
+            } else {
+              clusters.push(current);
+              current = [item];
+              clusterEnd = item.endMin;
+            }
+          }
+          if (current.length > 0) clusters.push(current);
+          const result = [];
+          for (const cluster of clusters) {
+            const lanes = [];
+            for (const item of cluster) {
+              let placed = false;
+              for (let i = 0; i < lanes.length; i++) {
+                if (lanes[i] <= item.startMin) {
+                  lanes[i] = item.endMin;
+                  item.lane = i;
+                  placed = true;
+                  break;
+                }
+              }
+              if (!placed) {
+                item.lane = lanes.length;
+                lanes.push(item.endMin);
+              }
+            }
+            const laneCount = lanes.length;
+            for (const item of cluster) {
+              result.push({ ...item, laneCount });
+            }
+          }
+          return result;
+        }, [occurrences]);
+
+        const getMinutesFromY = (clientY) => {
+          const rect = gridRef.current.getBoundingClientRect();
+          const y = clientY - rect.top;
+          const m = (y / HOUR_H) * 60;
+          return Math.max(0, Math.min(1440, Math.round(m / 15) * 15));
+        };
+
+        const handleGridMouseDown = (e) => {
+          if (e.target.closest(".task-block")) return;
+          e.preventDefault();
+          const m = getMinutesFromY(e.clientY);
+          setSelecting({ startMin: m, endMin: m, hasMoved: false });
+        };
+
+        useEffect(() => {
+          if (!selecting) return;
+          const move = (e) => {
+            const m = getMinutesFromY(e.clientY);
+            setSelecting((s) =>
+              s
+                ? {
+                    ...s,
+                    endMin: m,
+                    hasMoved: s.hasMoved || Math.abs(m - s.startMin) >= 15,
+                  }
+                : s,
+            );
+          };
+          const up = () => {
+            const s = selecting;
+            if (s.hasMoved && Math.abs(s.endMin - s.startMin) >= 15) {
+              const lo = Math.min(s.startMin, s.endMin);
+              const hi = Math.max(s.startMin, s.endMin);
+              const sd = new Date(date);
+              sd.setHours(0, lo, 0, 0);
+              const ed = new Date(date);
+              ed.setHours(0, hi, 0, 0);
+              onCreate({
+                startDateTime: sd.toISOString(),
+                endDateTime: ed.toISOString(),
+              });
+            }
+            setSelecting(null);
+          };
+          window.addEventListener("mousemove", move);
+          window.addEventListener("mouseup", up);
+          return () => {
+            window.removeEventListener("mousemove", move);
+            window.removeEventListener("mouseup", up);
+          };
+        }, [selecting, date]);
+
+        const handleGridDoubleClick = (e) => {
+          if (e.target.closest(".task-block")) return;
+          const m = getMinutesFromY(e.clientY);
+          const hour = Math.floor(m / 60);
+          const sd = new Date(date);
+          sd.setHours(hour, 0, 0, 0);
+          const ed = new Date(sd.getTime() + 60 * 60000);
+          onCreate({
+            startDateTime: sd.toISOString(),
+            endDateTime: ed.toISOString(),
+          });
+        };
+
+        const handleBlockMouseDown = (e, occ, mode) => {
+          e.stopPropagation();
+          e.preventDefault();
+          const s = new Date(occ.start);
+          const en = new Date(occ.end);
+          const startMin = s.getHours() * 60 + s.getMinutes();
+          const endMin = en.getHours() * 60 + en.getMinutes();
+          setDrag({
+            occ,
+            mode,
+            startY: e.clientY,
+            origStartMin: startMin,
+            origEndMin: endMin,
+            curStartMin: startMin,
+            curEndMin: endMin,
+            hasMoved: false,
+          });
+        };
+
+        useEffect(() => {
+          if (!drag) return;
+          const move = (e) => {
+            const dy = e.clientY - drag.startY;
+            const dMin = Math.round(((dy / HOUR_H) * 60) / 15) * 15;
+            let cs = drag.origStartMin,
+              ce = drag.origEndMin;
+            if (drag.mode === "move") {
+              cs = drag.origStartMin + dMin;
+              ce = drag.origEndMin + dMin;
+              if (cs < 0) {
+                ce -= cs;
+                cs = 0;
+              }
+              if (ce > 1440) {
+                cs -= ce - 1440;
+                ce = 1440;
+              }
+            } else if (drag.mode === "start") {
+              cs = Math.max(
+                0,
+                Math.min(drag.origEndMin - 15, drag.origStartMin + dMin),
+              );
+            } else {
+              ce = Math.min(
+                1440,
+                Math.max(drag.origStartMin + 15, drag.origEndMin + dMin),
+              );
+            }
+            setDrag((d) =>
+              d
+                ? {
+                    ...d,
+                    curStartMin: cs,
+                    curEndMin: ce,
+                    hasMoved: d.hasMoved || Math.abs(dMin) > 0,
+                  }
+                : d,
+            );
+          };
+          const up = () => {
+            const d = drag;
+            setDrag(null);
+            if (!d.hasMoved) {
+              onEditOcc(d.occ);
+              return;
+            }
+            const sd = new Date(date);
+            sd.setHours(0, d.curStartMin, 0, 0);
+            const ed = new Date(date);
+            ed.setHours(0, d.curEndMin, 0, 0);
+            const changes = {
+              startDateTime: sd.toISOString(),
+              endDateTime: ed.toISOString(),
+            };
+            if (d.occ.task.recurrence) {
+              onScopeEdit({
+                task: d.occ.task,
+                dateISO: d.occ.dateISO,
+                changes,
+              });
+            } else {
+              setTasks((prev) =>
+                prev.map((t) =>
+                  t.id === d.occ.taskId
+                    ? { ...t, ...changes, updatedAt: new Date().toISOString() }
+                    : t,
+                ),
+              );
+            }
+          };
+          window.addEventListener("mousemove", move);
+          window.addEventListener("mouseup", up);
+          return () => {
+            window.removeEventListener("mousemove", move);
+            window.removeEventListener("mouseup", up);
+          };
+        }, [drag, date]);
+
+        const now = new Date();
+        const nowMin = now.getHours() * 60 + now.getMinutes();
+        const isToday = toISO(date) === toISO(now);
+        const hours = Array.from({ length: 24 }, (_, i) => i);
+
+        return (
+          <div className="flex flex-col h-[calc(100vh-60px)]">
+            <div className="flex items-center gap-3 px-6 py-3 border-b border-white/5">
+              <button
+                onClick={() => setDate(addDays(date, -1))}
+                className="p-2 rounded-lg bg-white/5 hover:bg-white/10"
+              >
+                <Icon name="left" className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setDate(addDays(date, 1))}
+                className="p-2 rounded-lg bg-white/5 hover:bg-white/10"
+              >
+                <Icon name="right" className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setDate(new Date())}
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-medium"
+              >
+                Today
+              </button>
+              <input
+                type="date"
+                value={toISO(date)}
+                onChange={(e) =>
+                  setDate(new Date(e.target.value + "T00:00:00"))
+                }
+                className="bg-white/5 border border-white/10 rounded-lg px-3 py-1.5 text-sm"
+              />
+              <div className="flex-1" />
+              <div className="text-sm text-gray-400">{fmtDateLong(date)}</div>
+            </div>
+
+            <div ref={scrollRef} className="flex-1 overflow-y-auto">
+              <div className="flex min-h-full">
+                <div
+                  className="w-20 flex-shrink-0 sticky left-0 z-10 bg-[#0a0a0f] relative"
+                  style={{ height: HOUR_H * 24 }}
+                >
+                  {hours.map((h) => (
+                    <div
+                      key={h}
+                      style={{ top: h * HOUR_H - 7 }}
+                      className="absolute right-0 pr-3 text-[11px] text-gray-600 text-right"
+                    >
+                      {h === 0 ? "" : hourLabel(h)}
+                    </div>
+                  ))}
+                </div>
+                <div
+                  ref={gridRef}
+                  onMouseDown={handleGridMouseDown}
+                  onDoubleClick={handleGridDoubleClick}
+                  className="flex-1 relative border-l border-white/5 select-none"
+                  style={{ height: HOUR_H * 24 }}
+                >
+                  {hours.map((h) => (
+                    <div
+                      key={h}
+                      className="border-t border-white/[0.04] absolute left-0 right-0"
+                      style={{ top: h * HOUR_H }}
+                    />
+                  ))}
+                  {hours.map((h) => (
+                    <div
+                      key={"h" + h}
+                      className="border-t border-white/[0.02] absolute left-0 right-0"
+                      style={{ top: (h + 0.5) * HOUR_H }}
+                    />
+                  ))}
+
+                  {isToday && (
+                    <div
+                      className="absolute left-0 right-0 z-20 pointer-events-none"
+                      style={{ top: nowMin }}
+                    >
+                      <div className="relative">
+                        <div className="absolute -left-1 -top-1 w-2.5 h-2.5 rounded-full bg-red-500"></div>
+                        <div className="h-px bg-red-500/70"></div>
+                      </div>
+                    </div>
+                  )}
+
+                  {selecting && selecting.hasMoved && (
+                    <div
+                      className="absolute left-2 right-2 rounded-lg bg-indigo-500/20 border-2 border-indigo-500/50 pointer-events-none z-10"
+                      style={{
+                        top: Math.min(selecting.startMin, selecting.endMin),
+                        height: Math.abs(selecting.endMin - selecting.startMin),
+                      }}
+                    >
+                      <div className="text-[11px] text-indigo-200 px-2 py-1 font-medium">
+                        {hourLabel(
+                          Math.floor(
+                            Math.min(selecting.startMin, selecting.endMin) / 60,
+                          ),
+                        )}{" "}
+                        –{" "}
+                        {hourLabel(
+                          Math.floor(
+                            Math.max(selecting.startMin, selecting.endMin) / 60,
+                          ),
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {laidOutOccurrences.map(
+                    ({ occ, startMin, endMin, lane, laneCount }) => {
+                      const isDragging =
+                        drag &&
+                        drag.occ.taskId === occ.taskId &&
+                        drag.occ.dateISO === occ.dateISO;
+                      let top, height;
+                      if (isDragging) {
+                        top = drag.curStartMin;
+                        height = Math.max(
+                          15,
+                          drag.curEndMin - drag.curStartMin,
+                        );
+                      } else {
+                        top = startMin;
+                        height = Math.max(15, endMin - startMin);
+                      }
+                      const isCompleted = occ.task.recurrence
+                        ? (occ.task.completedOccurrences || []).includes(
+                            occ.dateISO,
+                          )
+                        : occ.task.completed;
+                      const isPast = new Date(occ.end) < now && !isCompleted;
+                      const color = occ.task.color || "#6366f1";
+                      const laneWidthPct = 100 / laneCount;
+                      const leftPct = lane * laneWidthPct;
+                      return (
+                        <div
+                          key={occ.taskId + "|" + occ.dateISO}
+                          className="task-block absolute rounded-lg group overflow-hidden z-10 shadow-lg"
+                          style={{
+                            top: top + 1,
+                            height: height - 2,
+                            left: `calc(${leftPct}% + 4px)`,
+                            width: `calc(${laneWidthPct}% - 8px)`,
+                            background: `${color}${isCompleted ? "40" : "e6"}`,
+                            borderLeft: `3px solid ${color}`,
+                            cursor: drag && isDragging ? "grabbing" : "grab",
+                          }}
+                          onMouseDown={(e) => {
+                            if (e.target.dataset.edge) return;
+                            handleBlockMouseDown(e, occ, "move");
+                          }}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                        >
+                          <div
+                            data-edge="start"
+                            onMouseDown={(e) => {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              handleBlockMouseDown(e, occ, "start");
+                            }}
+                            className="absolute top-0 left-0 right-0 h-1.5 cursor-ns-resize opacity-0 group-hover:opacity-100 bg-white/30 rounded-tl-lg"
+                          />
+                          <div
+                            data-edge="end"
+                            onMouseDown={(e) => {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              handleBlockMouseDown(e, occ, "end");
+                            }}
+                            className="absolute bottom-0 left-0 right-0 h-1.5 cursor-ns-resize opacity-0 group-hover:opacity-100 bg-white/30 rounded-bl-lg"
+                          />
+                          <div
+                            className={`px-2 py-1 text-[11px] leading-tight ${isCompleted ? "opacity-70" : ""}`}
+                          >
+                            <div
+                              className={`font-semibold truncate ${isCompleted ? "line-through text-white/70" : "text-white"}`}
+                            >
+                              {occ.task.title}
+                            </div>
+                            {height > 30 && (
+                              <div className="text-white/70 text-[10px] truncate">
+                                {fmtTime(occ.start)} – {fmtTime(occ.end)}
+                              </div>
+                            )}
+                            {isPast && (
+                              <span className="inline-block mt-0.5 text-[9px] px-1 rounded bg-red-600 text-white font-bold">
+                                OVERDUE
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    },
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      /* ============ TASK MODAL ============ */
+      function TaskModal({ mode, initial, onClose, onSave, onDelete }) {
+        const task = initial?.task;
+        const prefill = initial?.prefill;
+        const isEdit = mode === "edit";
+
+        const [title, setTitle] = useState(task?.title || "");
+        const [notes, setNotes] = useState(task?.notes || "");
+        const [color, setColor] = useState(task?.color || PALETTE[0]);
+        const [priority, setPriority] = useState(task?.priority || "med");
+        const [tagInput, setTagInput] = useState("");
+        const [tags, setTags] = useState(task?.tags || []);
+
+        const startSrc =
+          task?.startDateTime ||
+          prefill?.startDateTime ||
+          new Date().toISOString();
+        const endSrc =
+          task?.endDateTime ||
+          prefill?.endDateTime ||
+          new Date(Date.now() + 3600000).toISOString();
+        const [startDate, setStartDate] = useState(toISO(new Date(startSrc)));
+        const [startTime, setStartTime] = useState(toHHMM(new Date(startSrc)));
+        const [endDate, setEndDate] = useState(toISO(new Date(endSrc)));
+        const [endTime, setEndTime] = useState(toHHMM(new Date(endSrc)));
+
+        const initialMode = task?.recurrence
+          ? task.recurrence.rules.length > 1
+            ? "advanced"
+            : "recurring"
+          : "one-off";
+        const [recurMode, setRecurMode] = useState(initialMode);
+
+        const [repeatDays, setRepeatDays] = useState(
+          task?.recurrence?.rules?.[0]?.daysOfWeek || [
+            new Date(startSrc).getDay(),
+          ],
+        );
+        const [interval, setInterval] = useState(
+          task?.recurrence?.interval || 1,
+        );
+        const [intervalUnit, setIntervalUnit] = useState(
+          task?.recurrence?.intervalUnit || "week",
+        );
+        const [endType, setEndType] = useState(
+          task?.recurrence?.endType || "never",
+        );
+        const [endAfter, setEndAfter] = useState(
+          task?.recurrence?.endAfter || 10,
+        );
+        const [endOn, setEndOn] = useState(
+          task?.recurrence?.endOn || toISO(addDays(new Date(), 30)),
+        );
+
+        const [advSlots, setAdvSlots] = useState(() => {
+          if (task?.recurrence?.rules)
+            return task.recurrence.rules.map((r) => ({
+              ...r,
+              daysOfWeek: [...r.daysOfWeek],
+            }));
+          return [
+            {
+              daysOfWeek: [new Date(startSrc).getDay()],
+              startTime: toHHMM(new Date(startSrc)),
+              durationMinutes: Math.max(
+                15,
+                (new Date(endSrc) - new Date(startSrc)) / 60000,
+              ),
+            },
+          ];
+        });
+
+        const [reminders, setReminders] = useState(task?.reminders || [10]);
+        const [overdueReminder, setOverdueReminder] = useState(
+          task?.overdueReminder !== false,
+        );
+        const [unscheduled, setUnscheduled] = useState(!!task?.unscheduled);
+
+        const handleModeChange = (newMode) => {
+          if (
+            newMode === "advanced" &&
+            advSlots.length === 1 &&
+            advSlots[0].daysOfWeek.length === 0
+          ) {
+            setAdvSlots([
+              {
+                daysOfWeek: repeatDays.length
+                  ? repeatDays
+                  : [new Date(startDate + "T00:00:00").getDay()],
+                startTime,
+                durationMinutes: 60,
+              },
+            ]);
+          }
+          if (newMode === "recurring" && repeatDays.length === 0) {
+            setRepeatDays([new Date(startDate + "T00:00:00").getDay()]);
+          }
+          setRecurMode(newMode);
+        };
+
+        const toggleDay = (d) => {
+          setRepeatDays((days) =>
+            days.includes(d) ? days.filter((x) => x !== d) : [...days, d],
+          );
+        };
+
+        const addSlot = () => {
+          setAdvSlots((s) => [
+            ...s,
+            {
+              daysOfWeek: [new Date(startDate + "T00:00:00").getDay()],
+              startTime: "09:00",
+              durationMinutes: 60,
+            },
+          ]);
+        };
+
+        const removeSlot = (i) =>
+          setAdvSlots((s) => s.filter((_, j) => j !== i));
+        const updateSlot = (i, patch) =>
+          setAdvSlots((s) =>
+            s.map((r, j) => (j === i ? { ...r, ...patch } : r)),
+          );
+        const toggleSlotDay = (i, d) =>
+          setAdvSlots((s) =>
+            s.map((r, j) =>
+              j === i
+                ? {
+                    ...r,
+                    daysOfWeek: r.daysOfWeek.includes(d)
+                      ? r.daysOfWeek.filter((x) => x !== d)
+                      : [...r.daysOfWeek, d],
+                  }
+                : r,
+            ),
+          );
+
+        const handleSave = () => {
+          if (!title.trim()) return alert("Title is required");
+
+          let recurrence = null;
+          let masterStart, masterEnd;
+
+          if (recurMode === "one-off") {
+            masterStart = new Date(startDate + "T" + startTime);
+            masterEnd = new Date(endDate + "T" + endTime);
+            if (masterEnd <= masterStart)
+              return alert("End must be after start");
+          } else if (recurMode === "recurring") {
+            if (repeatDays.length === 0)
+              return alert("Pick at least one day to repeat");
+            const baseStart = new Date(startDate + "T" + startTime);
+            const baseEnd = new Date(endDate + "T" + endTime);
+            const durationMin = Math.max(15, (baseEnd - baseStart) / 60000);
+            masterStart = baseStart;
+            masterEnd = baseEnd;
+            recurrence = {
+              interval: Math.max(1, parseInt(interval) || 1),
+              intervalUnit,
+              rules: [
+                {
+                  daysOfWeek: [...repeatDays].sort(),
+                  startTime,
+                  durationMinutes: durationMin,
+                },
+              ],
+              endType,
+              endAfter:
+                endType === "after"
+                  ? Math.max(1, parseInt(endAfter) || 1)
+                  : undefined,
+              endOn: endType === "on" ? endOn : undefined,
+            };
+          } else {
+            // advanced
+            if (advSlots.length === 0)
+              return alert("Add at least one time slot");
+            for (const slot of advSlots) {
+              if (slot.daysOfWeek.length === 0)
+                return alert("Every slot needs at least one day selected");
+            }
+            const firstSlot = advSlots[0];
+            const anchorDate = new Date(startDate + "T00:00:00");
+            const [fh, fm] = firstSlot.startTime.split(":").map(Number);
+            masterStart = new Date(anchorDate);
+            masterStart.setHours(fh, fm, 0, 0);
+            masterEnd = new Date(
+              masterStart.getTime() + firstSlot.durationMinutes * 60000,
+            );
+            recurrence = {
+              interval: Math.max(1, parseInt(interval) || 1),
+              intervalUnit,
+              rules: advSlots.map((s) => ({
+                daysOfWeek: [...s.daysOfWeek].sort(),
+                startTime: s.startTime,
+                durationMinutes: Math.max(
+                  15,
+                  parseInt(s.durationMinutes) || 60,
+                ),
+              })),
+              endType,
+              endAfter:
+                endType === "after"
+                  ? Math.max(1, parseInt(endAfter) || 1)
+                  : undefined,
+              endOn: endType === "on" ? endOn : undefined,
+            };
+          }
+
+          const changes = {
+            title: title.trim(),
+            notes: notes.trim() || undefined,
+            color,
+            priority,
+            tags,
+            startDateTime: masterStart.toISOString(),
+            endDateTime: masterEnd.toISOString(),
+            recurrence,
+            reminders: reminders.filter((r) => r > 0).sort((a, b) => b - a),
+            overdueReminder,
+            unscheduled,
+          };
+          onSave(changes);
+        };
+
+        const showRecurConfig =
+          recurMode === "recurring" || recurMode === "advanced";
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-start justify-center overflow-y-auto p-4"
+            onClick={onClose}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl bg-[#14141a] rounded-2xl border border-white/10 shadow-2xl anim-slide my-8"
+            >
+              <div className="flex items-center justify-between px-6 py-4 border-b border-white/5">
+                <h3 className="text-lg font-semibold">
+                  {isEdit ? "Edit Task" : "New Task"}
+                </h3>
+                <button
+                  onClick={onClose}
+                  className="p-1.5 rounded-lg hover:bg-white/10"
+                >
+                  <Icon name="close" className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="px-6 py-5 space-y-5 max-h-[calc(100vh-200px)] overflow-y-auto">
+                <div>
+                  <label className="text-xs text-gray-400 font-medium mb-1.5 block">
+                    Title *
+                  </label>
+                  <input
+                    type="text"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    autoFocus
+                    placeholder="What needs to be done?"
+                    className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:border-indigo-500/60"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs text-gray-400 font-medium mb-1.5 block">
+                    Notes
+                  </label>
+                  <textarea
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    rows={2}
+                    placeholder="Optional details..."
+                    className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-500/60 resize-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-xs text-gray-400 font-medium mb-1.5 block">
+                      Color
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {PALETTE.map((c) => (
+                        <button
+                          key={c}
+                          onClick={() => setColor(c)}
+                          className={`w-6 h-6 rounded-md transition ${color === c ? "ring-2 ring-white ring-offset-2 ring-offset-[#14141a]" : "hover:scale-110"}`}
+                          style={{ background: c }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-xs text-gray-400 font-medium mb-1.5 block">
+                      Priority
+                    </label>
+                    <div className="flex gap-1">
+                      {["low", "med", "high"].map((p) => (
+                        <button
+                          key={p}
+                          onClick={() => setPriority(p)}
+                          className={`flex-1 py-1.5 rounded-lg text-xs font-medium transition capitalize ${priority === p ? "bg-indigo-600 text-white" : "bg-white/5 text-gray-400 hover:bg-white/10"}`}
+                        >
+                          {p}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-xs text-gray-400 font-medium mb-1.5 block">
+                    Tags
+                  </label>
+                  <div className="flex flex-wrap gap-1.5 items-center">
+                    {tags.map((t, i) => (
+                      <span
+                        key={i}
+                        className="text-xs px-2 py-1 rounded bg-white/10 text-gray-300 flex items-center gap-1"
+                      >
+                        {t}
+                        <button
+                          onClick={() =>
+                            setTags(tags.filter((_, j) => j !== i))
+                          }
+                          className="hover:text-red-400"
+                        >
+                          <Icon name="close" className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                    <input
+                      type="text"
+                      value={tagInput}
+                      onChange={(e) => setTagInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && tagInput.trim()) {
+                          setTags([...tags, tagInput.trim()]);
+                          setTagInput("");
+                        }
+                      }}
+                      placeholder="+ tag"
+                      className="bg-white/5 border border-white/10 rounded px-2 py-1 text-xs w-20 focus:outline-none focus:border-indigo-500/60"
+                    />
+                  </div>
+                </div>
+
+                {/* MODE SELECTOR */}
+                <div>
+                  <label className="text-xs text-gray-400 font-medium mb-1.5 block">
+                    Type
+                  </label>
+                  <div className="flex gap-1 bg-white/5 rounded-lg p-1">
+                    <button
+                      onClick={() => handleModeChange("one-off")}
+                      className={`flex-1 py-1.5 rounded-md text-xs font-medium transition ${recurMode === "one-off" ? "bg-indigo-600 text-white" : "text-gray-400 hover:text-white"}`}
+                    >
+                      One-off
+                    </button>
+                    <button
+                      onClick={() => handleModeChange("recurring")}
+                      className={`flex-1 py-1.5 rounded-md text-xs font-medium transition flex items-center justify-center gap-1 ${recurMode === "recurring" ? "bg-indigo-600 text-white" : "text-gray-400 hover:text-white"}`}
+                    >
+                      <Icon name="repeat" className="w-3 h-3" /> Recurring
+                    </button>
+                    <button
+                      onClick={() => handleModeChange("advanced")}
+                      className={`flex-1 py-1.5 rounded-md text-xs font-medium transition ${recurMode === "advanced" ? "bg-indigo-600 text-white" : "text-gray-400 hover:text-white"}`}
+                    >
+                      Advanced
+                    </button>
+                  </div>
+                </div>
+
+                {/* START/END — ALWAYS VISIBLE */}
+                {recurMode !== "advanced" && (
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-xs text-gray-400 font-medium mb-1.5 block">
+                        Start *
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="date"
+                          value={startDate}
+                          onChange={(e) => setStartDate(e.target.value)}
+                          className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
+                        />
+                        <input
+                          type="time"
+                          value={startTime}
+                          onChange={(e) => setStartTime(e.target.value)}
+                          className="w-28 bg-white/5 border border-white/10 rounded-lg px-2 py-2 text-sm"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="text-xs text-gray-400 font-medium mb-1.5 block">
+                        End *
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="date"
+                          value={endDate}
+                          onChange={(e) => setEndDate(e.target.value)}
+                          className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
+                        />
+                        <input
+                          type="time"
+                          value={endTime}
+                          onChange={(e) => setEndTime(e.target.value)}
+                          className="w-28 bg-white/5 border border-white/10 rounded-lg px-2 py-2 text-sm"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* RECURRING (basic) config */}
+                {recurMode === "recurring" && (
+                  <div className="space-y-4 p-4 rounded-xl bg-white/[0.02] border border-white/5">
+                    <div>
+                      <label className="text-xs text-gray-400 font-medium mb-2 block">
+                        Repeat on (uses the start/end times above)
+                      </label>
+                      <div className="flex flex-wrap gap-1 mb-2">
+                        <button
+                          onClick={() => setRepeatDays([0, 1, 2, 3, 4, 5, 6])}
+                          className="text-[11px] px-2 py-1 rounded bg-white/5 hover:bg-white/10 text-gray-300"
+                        >
+                          Daily
+                        </button>
+                        <button
+                          onClick={() => setRepeatDays([1, 2, 3, 4, 5])}
+                          className="text-[11px] px-2 py-1 rounded bg-white/5 hover:bg-white/10 text-gray-300"
+                        >
+                          Weekdays
+                        </button>
+                        <button
+                          onClick={() => setRepeatDays([0, 6])}
+                          className="text-[11px] px-2 py-1 rounded bg-white/5 hover:bg-white/10 text-gray-300"
+                        >
+                          Weekends
+                        </button>
+                        <button
+                          onClick={() => setRepeatDays([])}
+                          className="text-[11px] px-2 py-1 rounded bg-white/5 hover:bg-white/10 text-gray-300"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {DAYS.map((d) => (
+                          <button
+                            key={d.v}
+                            onClick={() => toggleDay(d.v)}
+                            className={`px-2.5 py-1.5 text-xs rounded font-medium transition ${repeatDays.includes(d.v) ? "bg-indigo-600 text-white" : "bg-white/5 text-gray-400 hover:bg-white/10"}`}
+                          >
+                            {d.l}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-xs text-gray-400 font-medium mb-1 block">
+                          Every
+                        </label>
+                        <div className="flex gap-2">
+                          <input
+                            type="number"
+                            min="1"
+                            value={interval}
+                            onChange={(e) => setInterval(e.target.value)}
+                            className="w-20 bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-sm"
+                          />
+                          <select
+                            value={intervalUnit}
+                            onChange={(e) => setIntervalUnit(e.target.value)}
+                            className="flex-1 bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-sm"
+                          >
+                            <option value="day">day(s)</option>
+                            <option value="week">week(s)</option>
+                            <option value="month">month(s)</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="text-xs text-gray-400 font-medium mb-1 block">
+                          Ends
+                        </label>
+                        <div className="flex gap-1 mb-1">
+                          {[
+                            ["never", "Never"],
+                            ["after", "After N"],
+                            ["on", "On date"],
+                          ].map(([v, l]) => (
+                            <button
+                              key={v}
+                              onClick={() => setEndType(v)}
+                              className={`flex-1 py-1 rounded text-[11px] font-medium ${endType === v ? "bg-indigo-600 text-white" : "bg-white/5 text-gray-400"}`}
+                            >
+                              {l}
+                            </button>
+                          ))}
+                        </div>
+                        {endType === "after" && (
+                          <input
+                            type="number"
+                            min="1"
+                            value={endAfter}
+                            onChange={(e) => setEndAfter(e.target.value)}
+                            placeholder="N"
+                            className="w-full bg-white/5 border border-white/10 rounded px-2 py-1 text-xs"
+                          />
+                        )}
+                        {endType === "on" && (
+                          <input
+                            type="date"
+                            value={endOn}
+                            onChange={(e) => setEndOn(e.target.value)}
+                            className="w-full bg-white/5 border border-white/10 rounded px-2 py-1 text-xs"
+                          />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* ADVANCED config */}
+                {recurMode === "advanced" && (
+                  <div className="space-y-4 p-4 rounded-xl bg-white/[0.02] border border-white/5">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-xs text-gray-400 font-medium mb-1 block">
+                          Series starts on
+                        </label>
+                        <input
+                          type="date"
+                          value={startDate}
+                          onChange={(e) => setStartDate(e.target.value)}
+                          className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs text-gray-400 font-medium mb-1 block">
+                          Every
+                        </label>
+                        <div className="flex gap-2">
+                          <input
+                            type="number"
+                            min="1"
+                            value={interval}
+                            onChange={(e) => setInterval(e.target.value)}
+                            className="w-20 bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-sm"
+                          />
+                          <select
+                            value={intervalUnit}
+                            onChange={(e) => setIntervalUnit(e.target.value)}
+                            className="flex-1 bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-sm"
+                          >
+                            <option value="day">day(s)</option>
+                            <option value="week">week(s)</option>
+                            <option value="month">month(s)</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <label className="text-xs text-gray-400 font-medium">
+                          Time Slots (each with own days + times)
+                        </label>
+                        <button
+                          onClick={addSlot}
+                          className="text-xs text-indigo-400 hover:text-indigo-300"
+                        >
+                          + Add slot
+                        </button>
+                      </div>
+                      <div className="space-y-2">
+                        {advSlots.map((slot, i) => (
+                          <div key={i} className="bg-white/5 rounded-lg p-2.5">
+                            <div className="flex items-center justify-between mb-2">
+                              <span className="text-[11px] text-gray-500">
+                                Slot {i + 1}
+                              </span>
+                              {advSlots.length > 1 && (
+                                <button
+                                  onClick={() => removeSlot(i)}
+                                  className="text-[11px] text-red-400 hover:text-red-300"
+                                >
+                                  Remove
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap gap-1 mb-2">
+                              {DAYS.map((d) => (
+                                <button
+                                  key={d.v}
+                                  onClick={() => toggleSlotDay(i, d.v)}
+                                  className={`px-2 py-1 text-[11px] rounded font-medium ${slot.daysOfWeek.includes(d.v) ? "bg-indigo-600 text-white" : "bg-white/5 text-gray-400 hover:bg-white/10"}`}
+                                >
+                                  {d.l}
+                                </button>
+                              ))}
+                            </div>
+                            <div className="flex gap-2 items-center">
+                              <input
+                                type="time"
+                                value={slot.startTime}
+                                onChange={(e) =>
+                                  updateSlot(i, { startTime: e.target.value })
+                                }
+                                className="bg-white/5 border border-white/10 rounded px-2 py-1 text-xs"
+                              />
+                              <span className="text-[11px] text-gray-500">
+                                for
+                              </span>
+                              <input
+                                type="number"
+                                min="15"
+                                step="15"
+                                value={slot.durationMinutes}
+                                onChange={(e) =>
+                                  updateSlot(i, {
+                                    durationMinutes:
+                                      parseInt(e.target.value) || 60,
+                                  })
+                                }
+                                className="bg-white/5 border border-white/10 rounded px-2 py-1 text-xs w-20"
+                              />
+                              <span className="text-[11px] text-gray-500">
+                                min
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-xs text-gray-400 font-medium mb-1.5 block">
+                        Ends
+                      </label>
+                      <div className="flex gap-1 mb-2">
+                        {[
+                          ["never", "Never"],
+                          ["after", "After N"],
+                          ["on", "On date"],
+                        ].map(([v, l]) => (
+                          <button
+                            key={v}
+                            onClick={() => setEndType(v)}
+                            className={`flex-1 py-1.5 rounded text-xs font-medium ${endType === v ? "bg-indigo-600 text-white" : "bg-white/5 text-gray-400"}`}
+                          >
+                            {l}
+                          </button>
+                        ))}
+                      </div>
+                      {endType === "after" && (
+                        <div className="flex items-center gap-2 text-xs text-gray-400">
+                          After{" "}
+                          <input
+                            type="number"
+                            min="1"
+                            value={endAfter}
+                            onChange={(e) => setEndAfter(e.target.value)}
+                            className="w-20 bg-white/5 border border-white/10 rounded px-2 py-1 text-sm"
+                          />{" "}
+                          occurrences
+                        </div>
+                      )}
+                      {endType === "on" && (
+                        <input
+                          type="date"
+                          value={endOn}
+                          onChange={(e) => setEndOn(e.target.value)}
+                          className="bg-white/5 border border-white/10 rounded px-2 py-1 text-sm"
+                        />
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="text-xs text-gray-400 font-medium flex items-center gap-1.5 mb-2">
+                    <Icon name="bell" className="w-3.5 h-3.5" /> Reminders (min
+                    before)
+                  </label>
+                  <div className="flex flex-wrap gap-1.5 mb-2">
+                    {reminders.map((r, i) => (
+                      <span
+                        key={i}
+                        className="text-xs px-2 py-1 rounded bg-indigo-500/20 text-indigo-200 flex items-center gap-1"
+                      >
+                        {r} min
+                        <button
+                          onClick={() =>
+                            setReminders((rs) => rs.filter((_, j) => j !== i))
+                          }
+                          className="hover:text-red-400"
+                        >
+                          <Icon name="close" className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex gap-1.5 flex-wrap">
+                    {[5, 10, 30, 60, 120].map((m) => (
+                      <button
+                        key={m}
+                        onClick={() => setReminders((rs) => [...rs, m])}
+                        className="text-xs px-2 py-1 rounded bg-white/5 hover:bg-white/10 text-gray-400"
+                      >
+                        +{m}m
+                      </button>
+                    ))}
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-gray-400 mt-3">
+                    <input
+                      type="checkbox"
+                      checked={overdueReminder}
+                      onChange={(e) => setOverdueReminder(e.target.checked)}
+                    />
+                    Notify when task becomes overdue
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-gray-400 mt-2">
+                    <input
+                      type="checkbox"
+                      checked={unscheduled}
+                      onChange={(e) => setUnscheduled(e.target.checked)}
+                    />
+                    Park as unscheduled (not on timeline)
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between px-6 py-4 border-t border-white/5">
+                {isEdit ? (
+                  <button
+                    onClick={() => {
+                      if (confirm("Delete this task?")) onDelete();
+                    }}
+                    className="text-xs text-red-400 hover:text-red-300 flex items-center gap-1"
+                  >
+                    <Icon name="trash" className="w-3.5 h-3.5" /> Delete task
+                  </button>
+                ) : (
+                  <div />
+                )}
+                <div className="flex gap-2">
+                  <button
+                    onClick={onClose}
+                    className="px-4 py-2 rounded-lg bg-white/5 hover:bg-white/10 text-sm"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleSave}
+                    className="px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      /* ============ SCOPE MODAL ============ */
+      function ScopeModal({ onSelect, onCancel }) {
+        return (
+          <div
+            className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={onCancel}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-[#14141a] rounded-2xl border border-white/10 p-6 anim-slide"
+            >
+              <h3 className="text-lg font-semibold mb-1">
+                Edit recurring task
+              </h3>
+              <p className="text-sm text-gray-400 mb-5">
+                Which occurrences should be updated?
+              </p>
+              <div className="space-y-2">
+                <button
+                  onClick={() => onSelect("this")}
+                  className="w-full text-left px-4 py-3 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 group"
+                >
+                  <div className="text-sm font-medium text-white">
+                    Only this occurrence
+                  </div>
+                  <div className="text-xs text-gray-500 mt-0.5">
+                    Just this single event
+                  </div>
+                </button>
+                <button
+                  onClick={() => onSelect("following")}
+                  className="w-full text-left px-4 py-3 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 group"
+                >
+                  <div className="text-sm font-medium text-white">
+                    This and following occurrences
+                  </div>
+                  <div className="text-xs text-gray-500 mt-0.5">
+                    This event and all future ones
+                  </div>
+                </button>
+                <button
+                  onClick={() => onSelect("all")}
+                  className="w-full text-left px-4 py-3 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 group"
+                >
+                  <div className="text-sm font-medium text-white">
+                    All occurrences
+                  </div>
+                  <div className="text-xs text-gray-500 mt-0.5">
+                    The entire series
+                  </div>
+                </button>
+              </div>
+              <button
+                onClick={onCancel}
+                className="mt-4 w-full py-2 rounded-lg bg-white/5 hover:bg-white/10 text-sm text-gray-400"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        );
+      }
+
+      /* ============ TOASTS ============ */
+      function Toasts({ items }) {
+        return (
+          <div className="fixed bottom-4 right-4 z-[80] space-y-2 pointer-events-none">
+            {items.map((t) => (
+              <div
+                key={t.id}
+                className={`anim-slide rounded-lg px-4 py-3 shadow-2xl border min-w-[260px] max-w-sm pointer-events-auto ${t.type === "warn" ? "bg-red-950/90 border-red-500/40" : t.type === "success" ? "bg-emerald-950/90 border-emerald-500/40" : "bg-indigo-950/90 border-indigo-500/40"}`}
+              >
+                <div className="text-sm font-medium text-white">{t.title}</div>
+                {t.desc && (
+                  <div className="text-xs text-gray-300 mt-0.5">{t.desc}</div>
+                )}
+              </div>
+            ))}
+          </div>
+        );
+      }
+
+      /* ============ APP ============ */
+      function App() {
+        const [tasks, setTasks, storageError] = useLocalStorage(
+          "taskflow_v1",
+          [],
+        );
+        const [view, setView] = useState("task");
+        const [currentDate, setCurrentDate] = useState(new Date());
+        const [modal, setModal] = useState(null);
+        const [pendingScope, setPendingScope] = useState(null);
+        const [toasts, setToasts] = useState([]);
+        const notifiedRef = useRef(new Set());
+
+        const pushToast = useCallback((title, desc, type = "info") => {
+          const id = Date.now() + Math.random();
+          setToasts((ts) => [...ts, { id, title, desc, type }]);
+          setTimeout(
+            () => setToasts((ts) => ts.filter((t) => t.id !== id)),
+            5000,
+          );
+        }, []);
+
+        useEffect(() => {
+          if (
+            "Notification" in window &&
+            Notification.permission === "default"
+          ) {
+            Notification.requestPermission().catch(() => {});
+          }
+        }, []);
+
+        useEffect(() => {
+          if (storageError) {
+            pushToast(
+              "Storage warning",
+              "Data may not persist (localStorage blocked). Open via a local server or check browser settings.",
+              "warn",
+            );
+          }
+        }, [storageError]);
+
+        // Reminder loop
+        useEffect(() => {
+          const check = () => {
+            const now = new Date();
+            const to = addDays(now, 2);
+            for (const t of tasks) {
+              if (t.unscheduled) continue;
+              const occ = expandTask(t, now, to);
+              for (const o of occ) {
+                const start = new Date(o.start);
+                const end = new Date(o.end);
+                const done = t.recurrence
+                  ? (t.completedOccurrences || []).includes(o.dateISO)
+                  : t.completed;
+                if (done) continue;
+                for (const min of t.reminders || []) {
+                  const rt = new Date(start.getTime() - min * 60000);
+                  const key = `${o.taskId}|${o.dateISO}|r${min}`;
+                  if (
+                    now >= rt &&
+                    now < new Date(rt.getTime() + 60000) &&
+                    !notifiedRef.current.has(key)
+                  ) {
+                    notifiedRef.current.add(key);
+                    pushToast(
+                      `⏰ ${o.task.title}`,
+                      `Starts in ${min} min (${fmtTime(o.start)})`,
+                    );
+                    if (
+                      "Notification" in window &&
+                      Notification.permission === "granted"
+                    ) {
+                      try {
+                        new Notification(o.task.title, {
+                          body: `Starts in ${min} min`,
+                        });
+                      } catch {}
+                    }
+                  }
+                }
+                if (t.overdueReminder) {
+                  const key = `${o.taskId}|${o.dateISO}|ovd`;
+                  if (now > end && !notifiedRef.current.has(key)) {
+                    notifiedRef.current.add(key);
+                    pushToast(
+                      `⚠️ Overdue: ${o.task.title}`,
+                      `Should have ended at ${fmtTime(o.end)}`,
+                      "warn",
+                    );
+                    if (
+                      "Notification" in window &&
+                      Notification.permission === "granted"
+                    ) {
+                      try {
+                        new Notification("Task overdue", {
+                          body: `${o.task.title} was due at ${fmtTime(o.end)}`,
+                        });
+                      } catch {}
+                    }
+                  }
+                }
+              }
+            }
+          };
+          check();
+          const iv = setInterval(check, 30000);
+          return () => clearInterval(iv);
+        }, [tasks, pushToast]);
+
+        const handleNewTask = (prefill) =>
+          setModal({ mode: "create", prefill });
+        const handleEditOcc = (occ) =>
+          setModal({ mode: "edit", task: occ.task, dateISO: occ.dateISO });
+
+        const handleSaveNew = (changes) => {
+          const newTask = {
+            id: uid(),
+            ...changes,
+            completed: false,
+            completedOccurrences: [],
+            exceptions: [],
+            overrides: {},
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+          setTasks((prev) => [...prev, newTask]);
+          setModal(null);
+          pushToast("Task created", changes.title, "success");
+        };
+
+        const applyEdit = (taskId, dateISO, changes, scope) => {
+          setTasks((prev) => {
+            const original = prev.find((t) => t.id === taskId);
+            if (!original) return prev;
+
+            // Normalize time-only changes (from drag) so rules also reflect new time
+            const effective = normalizeChanges(original, changes);
+
+            if (!original.recurrence || !dateISO) {
+              return prev.map((t) =>
+                t.id === taskId
+                  ? { ...t, ...changes, updatedAt: new Date().toISOString() }
+                  : t,
+              );
+            }
+
+            if (scope === "this") {
+              // Strip recurrence from override (can't change recurrence for a single occurrence)
+              const { recurrence, ...rest } = changes;
+              const override = {
+                ...(original.overrides?.[dateISO] || {}),
+                ...rest,
+              };
+              return prev.map((t) =>
+                t.id === taskId
+                  ? {
+                      ...t,
+                      overrides: {
+                        ...(t.overrides || {}),
+                        [dateISO]: override,
+                      },
+                      updatedAt: new Date().toISOString(),
+                    }
+                  : t,
+              );
+            }
+
+            if (scope === "all") {
+              // Clear any override on this date since we're updating the rule globally
+              const newOverrides = { ...(original.overrides || {}) };
+              delete newOverrides[dateISO];
+              return prev.map((t) =>
+                t.id === taskId
+                  ? {
+                      ...t,
+                      ...effective,
+                      overrides: newOverrides,
+                      updatedAt: new Date().toISOString(),
+                    }
+                  : t,
+              );
+            }
+
+            if (scope === "following") {
+              const dayBefore = toISO(
+                addDays(new Date(dateISO + "T00:00:00"), -1),
+              );
+              const updatedOld = {
+                ...original,
+                recurrence: {
+                  ...original.recurrence,
+                  endType: "on",
+                  endOn: dayBefore,
+                },
+                updatedAt: new Date().toISOString(),
+              };
+              const futureOverrides = {};
+              Object.keys(original.overrides || {}).forEach((k) => {
+                if (k >= dateISO) futureOverrides[k] = original.overrides[k];
+              });
+              const futureExceptions = [];
+              (original.exceptions || []).forEach((e) => {
+                if (e >= dateISO) futureExceptions.push(e);
+              });
+              const newTask = {
+                ...original,
+                ...effective,
+                id: uid(),
+                overrides: futureOverrides,
+                exceptions: futureExceptions,
+                completedOccurrences: [],
+                completed: false,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              };
+              return prev
+                .map((t) => (t.id === taskId ? updatedOld : t))
+                .concat(newTask);
+            }
+
+            return prev;
+          });
+        };
+
+        const handleSaveEdit = (changes) => {
+          const task = modal.task;
+          const dateISO = modal.dateISO;
+          setModal(null);
+          if (task.recurrence && dateISO) {
+            setPendingScope({ task, dateISO, changes });
+          } else {
+            applyEdit(task.id, null, changes, "all");
+            pushToast("Task updated", changes.title, "success");
+          }
+        };
+
+        const handleScopeSelect = (scope) => {
+          const { task, dateISO, changes } = pendingScope;
+          setPendingScope(null);
+          applyEdit(task.id, dateISO, changes, scope);
+          pushToast(
+            "Task updated",
+            scope === "all"
+              ? "All occurrences updated"
+              : scope === "following"
+                ? "Series split — future updated"
+                : "This occurrence only",
+            "success",
+          );
+        };
+
+        const handleDelete = () => {
+          if (modal?.task) {
+            setTasks((prev) => prev.filter((t) => t.id !== modal.task.id));
+            setModal(null);
+            pushToast("Task deleted", "", "warn");
+          }
+        };
+
+        const handleToggleComplete = (occ) => {
+          const task = tasks.find((t) => t.id === occ.taskId);
+          if (!task) return;
+          if (task.recurrence) {
+            const list = task.completedOccurrences || [];
+            const next = list.includes(occ.dateISO)
+              ? list.filter((d) => d !== occ.dateISO)
+              : [...list, occ.dateISO];
+            setTasks((prev) =>
+              prev.map((t) =>
+                t.id === task.id ? { ...t, completedOccurrences: next } : t,
+              ),
+            );
+          } else {
+            setTasks((prev) =>
+              prev.map((t) =>
+                t.id === task.id ? { ...t, completed: !t.completed } : t,
+              ),
+            );
+          }
+        };
+
+        const handleUnschedule = (occ) => {
+          setTasks((prev) =>
+            prev.map((t) =>
+              t.id === occ.taskId ? { ...t, unscheduled: true } : t,
+            ),
+          );
+          pushToast("Task parked", "Moved to Unscheduled section", "warn");
+        };
+
+        const handleReschedule = (task) => {
+          setModal({ mode: "edit", task, dateISO: null });
+        };
+
+        const handleScopeEditFromTimeline = (payload) =>
+          setPendingScope(payload);
+
+        return (
+          <div className="min-h-screen bg-[#0a0a0f]">
+            {storageError && (
+              <div className="bg-amber-900/40 border-b border-amber-500/30 px-6 py-2 text-amber-200 text-xs flex items-center gap-2">
+                <Icon name="warn" className="w-4 h-4" />
+                Storage warning — data may not persist. If opening via file://,
+                try a local server or check browser privacy settings.
+              </div>
+            )}
+            <TopBar view={view} setView={setView} onNewTask={handleNewTask} />
+            {view === "task" ? (
+              <TaskView
+                tasks={tasks}
+                date={currentDate}
+                setDate={setCurrentDate}
+                onEdit={handleEditOcc}
+                onToggleComplete={handleToggleComplete}
+                onUnschedule={handleUnschedule}
+                onReschedule={handleReschedule}
+              />
+            ) : (
+              <TimelineView
+                tasks={tasks}
+                setTasks={setTasks}
+                date={currentDate}
+                setDate={setCurrentDate}
+                onCreate={handleNewTask}
+                onEditOcc={handleEditOcc}
+                onScopeEdit={handleScopeEditFromTimeline}
+              />
+            )}
+
+            {modal && (
+              <TaskModal
+                mode={modal.mode}
+                initial={modal}
+                onClose={() => setModal(null)}
+                onSave={
+                  modal.mode === "create" ? handleSaveNew : handleSaveEdit
+                }
+                onDelete={handleDelete}
+              />
+            )}
+
+            {pendingScope && (
+              <ScopeModal
+                onSelect={handleScopeSelect}
+                onCancel={() => setPendingScope(null)}
+              />
+            )}
+
+            <Toasts items={toasts} />
+          </div>
+        );
+      }
+
+      ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+    </script>
+  </body>
+</html>
