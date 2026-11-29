@@ -759,7 +759,28 @@
         onEditOcc,
         onScopeEdit,
       }) {
-        const [zoom, setZoom] = useState(1); // 0.25 (zoomed out) to 4 (zoomed in)
+        const [zoom, setZoom] = useState(() => {
+          try {
+            const saved = localStorage.getItem("taskflow_timeline_zoom");
+            if (saved !== null) {
+              const parsed = parseFloat(saved);
+              if (!Number.isNaN(parsed) && parsed >= 0.25 && parsed <= 4) {
+                return parsed;
+              }
+            }
+          } catch (e) {
+            console.error("Failed to load timeline zoom:", e);
+          }
+          return 2; // Default 200%
+        }); // 0.25 (zoomed out) to 4 (zoomed in)
+
+        useEffect(() => {
+          try {
+            localStorage.setItem("taskflow_timeline_zoom", String(zoom));
+          } catch (e) {
+            console.error("Failed to save timeline zoom:", e);
+          }
+        }, [zoom]);
         const HOUR_H = Math.round(60 * zoom);
         const PX_PER_MIN = HOUR_H / 60; // pixels per minute (changes with zoom)
         const gridRef = useRef(null);
@@ -2125,14 +2146,7 @@
           );
         }, []);
 
-        useEffect(() => {
-          if (
-            "Notification" in window &&
-            Notification.permission === "default"
-          ) {
-            Notification.requestPermission().catch(() => {});
-          }
-        }, []);
+        const askedNotificationRef = useRef(false);
 
         useEffect(() => {
           if (storageError) {
@@ -2172,15 +2186,30 @@
                       `⏰ ${o.task.title}`,
                       `Starts in ${min} min (${fmtTime(o.start)})`,
                     );
-                    if (
-                      "Notification" in window &&
-                      Notification.permission === "granted"
-                    ) {
-                      try {
-                        new Notification(o.task.title, {
-                          body: `Starts in ${min} min`,
-                        });
-                      } catch {}
+                    if ("Notification" in window) {
+                      if (
+                        Notification.permission === "default" &&
+                        !askedNotificationRef.current
+                      ) {
+                        askedNotificationRef.current = true;
+                        Notification.requestPermission()
+                          .then((perm) => {
+                            if (perm === "granted") {
+                              try {
+                                new Notification(o.task.title, {
+                                  body: `Starts in ${min} min`,
+                                });
+                              } catch {}
+                            }
+                          })
+                          .catch(() => {});
+                      } else if (Notification.permission === "granted") {
+                        try {
+                          new Notification(o.task.title, {
+                            body: `Starts in ${min} min`,
+                          });
+                        } catch {}
+                      }
                     }
                   }
                 }
@@ -2193,15 +2222,30 @@
                       `Should have ended at ${fmtTime(o.end)}`,
                       "warn",
                     );
-                    if (
-                      "Notification" in window &&
-                      Notification.permission === "granted"
-                    ) {
-                      try {
-                        new Notification("Task overdue", {
-                          body: `${o.task.title} was due at ${fmtTime(o.end)}`,
-                        });
-                      } catch {}
+                    if ("Notification" in window) {
+                      if (
+                        Notification.permission === "default" &&
+                        !askedNotificationRef.current
+                      ) {
+                        askedNotificationRef.current = true;
+                        Notification.requestPermission()
+                          .then((perm) => {
+                            if (perm === "granted") {
+                              try {
+                                new Notification("Task overdue", {
+                                  body: `${o.task.title} was due at ${fmtTime(o.end)}`,
+                                });
+                              } catch {}
+                            }
+                          })
+                          .catch(() => {});
+                      } else if (Notification.permission === "granted") {
+                        try {
+                          new Notification("Task overdue", {
+                            body: `${o.task.title} was due at ${fmtTime(o.end)}`,
+                          });
+                        } catch {}
+                      }
                     }
                   }
                 }
