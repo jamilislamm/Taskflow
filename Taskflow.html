@@ -417,7 +417,7 @@
       }
 
       /* ============ TASK ROW ============ */
-      function TaskRow({ occ, onEdit, onToggle, onUnschedule, conflict }) {
+      function TaskRow({ occ, onEdit, onToggle, onUnschedule }) {
         const now = new Date();
         const start = new Date(occ.start);
         const end = new Date(occ.end);
@@ -440,8 +440,6 @@
             "bg-indigo-500/[0.08] border-indigo-500/30 ring-1 ring-indigo-500/20";
         else if (isFuture)
           stateCls = "bg-white/[0.03] border-white/5 hover:bg-white/[0.06]";
-        if (conflict && !isCompleted)
-          stateCls += " ring-2 ring-orange-500/50 !border-orange-500/40";
 
         return (
           <div onClick={onEdit} className={`${baseCls} ${stateCls}`}>
@@ -486,11 +484,6 @@
                 {occ.isOverride && (
                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">
                     edited
-                  </span>
-                )}
-                {conflict && !isCompleted && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-300 font-semibold">
-                    ⚠ CONFLICT
                   </span>
                 )}
               </div>
@@ -543,6 +536,15 @@
           setDate(new Date());
           setMode("today");
         };
+
+        // Relative day name: Today / Tomorrow / Yesterday / full date
+        const todayISO = toISO(new Date());
+        const dateISO = toISO(date);
+        let dayHeading;
+        if (dateISO === todayISO) dayHeading = "Today";
+        else if (dateISO === toISO(addDays(date, -1))) dayHeading = "Tomorrow";
+        else if (dateISO === toISO(addDays(date, 1))) dayHeading = "Yesterday";
+        else dayHeading = fmtDateLong(date);
 
         const displayOcc = useMemo(() => {
           if (mode === "today") {
@@ -599,25 +601,6 @@
           return !(end < now && !done);
         });
 
-        const conflictKeys = useMemo(() => {
-          const keys = new Set();
-          for (let i = 0; i < displayOcc.length; i++) {
-            for (let j = i + 1; j < displayOcc.length; j++) {
-              const a = displayOcc[i];
-              const b = displayOcc[j];
-              const aStart = new Date(a.start).getTime();
-              const aEnd = new Date(a.end).getTime();
-              const bStart = new Date(b.start).getTime();
-              const bEnd = new Date(b.end).getTime();
-              if (aStart < bEnd && bStart < aEnd) {
-                keys.add(a.taskId + "|" + a.dateISO);
-                keys.add(b.taskId + "|" + b.dateISO);
-              }
-            }
-          }
-          return keys;
-        }, [displayOcc]);
-
         return (
           <div className="max-w-4xl mx-auto px-4 md:px-6 py-6">
             <div className="flex items-center gap-3 mb-5 flex-wrap">
@@ -626,7 +609,7 @@
                   onClick={() => setMode("today")}
                   className={`px-4 py-1.5 rounded-md text-sm font-medium transition ${mode === "today" ? "bg-indigo-600 text-white" : "text-gray-400 hover:text-white"}`}
                 >
-                  Today
+                  Daily
                 </button>
                 <button
                   onClick={() => setMode("all")}
@@ -670,7 +653,7 @@
 
             <div className="flex items-baseline justify-between mb-3">
               <h2 className="text-lg font-semibold text-white">
-                {mode === "today" ? fmtDateLong(date) : "All Tasks"}
+                {mode === "today" ? dayHeading : "All Tasks"}
               </h2>
               <span className="text-xs text-gray-500">
                 {displayOcc.length} task{displayOcc.length !== 1 ? "s" : ""}
@@ -703,7 +686,6 @@
                       onEdit={() => onEdit(o)}
                       onToggle={() => onToggleComplete(o)}
                       onUnschedule={() => onUnschedule(o)}
-                      conflict={conflictKeys.has(o.taskId + "|" + o.dateISO)}
                     />
                   ))}
                 </div>
@@ -724,7 +706,6 @@
                     onEdit={() => onEdit(o)}
                     onToggle={() => onToggleComplete(o)}
                     onUnschedule={() => onUnschedule(o)}
-                    conflict={conflictKeys.has(o.taskId + "|" + o.dateISO)}
                   />
                 ))}
               </div>
@@ -778,7 +759,9 @@
         onEditOcc,
         onScopeEdit,
       }) {
-        const HOUR_H = 60;
+        const [zoom, setZoom] = useState(1); // 0.25 (zoomed out) to 4 (zoomed in)
+        const HOUR_H = Math.round(60 * zoom);
+        const PX_PER_MIN = HOUR_H / 60; // pixels per minute (changes with zoom)
         const gridRef = useRef(null);
         const scrollRef = useRef(null);
         const [drag, setDrag] = useState(null);
@@ -1056,6 +1039,36 @@
                 }
                 className="bg-white/5 border border-white/10 rounded-lg px-3 py-1.5 text-sm"
               />
+
+              {/* ZOOM CONTROLS (buttons only, no mouse-wheel zoom) */}
+              <div className="flex items-center gap-1 bg-white/5 rounded-lg p-1 ml-2">
+                <button
+                  onClick={() =>
+                    setZoom((z) =>
+                      Math.max(0.25, Math.round((z - 0.25) * 100) / 100),
+                    )
+                  }
+                  className="px-3 py-1 rounded-md text-sm font-bold hover:bg-white/10 text-gray-300"
+                  title="Zoom out"
+                >
+                  −
+                </button>
+                <span className="text-[11px] text-gray-400 w-11 text-center select-none">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  onClick={() =>
+                    setZoom((z) =>
+                      Math.min(4, Math.round((z + 0.25) * 100) / 100),
+                    )
+                  }
+                  className="px-3 py-1 rounded-md text-sm font-bold hover:bg-white/10 text-gray-300"
+                  title="Zoom in"
+                >
+                  +
+                </button>
+              </div>
+
               <div className="flex-1" />
               <div className="text-sm text-gray-400">{fmtDateLong(date)}</div>
             </div>
@@ -1070,7 +1083,7 @@
                     <div
                       key={h}
                       style={{ top: h * HOUR_H - 7 }}
-                      className="absolute right-0 pr-3 text-[11px] text-gray-600 text-right"
+                      className="absolute right-0 pr-3 text-[11px] text-gray-400 font-medium text-right"
                     >
                       {h === 0 ? "" : hourLabel(h)}
                     </div>
@@ -1086,14 +1099,14 @@
                   {hours.map((h) => (
                     <div
                       key={h}
-                      className="border-t border-white/[0.04] absolute left-0 right-0"
+                      className="border-t border-white/[0.07] absolute left-0 right-0"
                       style={{ top: h * HOUR_H }}
                     />
                   ))}
                   {hours.map((h) => (
                     <div
                       key={"h" + h}
-                      className="border-t border-white/[0.02] absolute left-0 right-0"
+                      className="border-t border-white/[0.03] absolute left-0 right-0"
                       style={{ top: (h + 0.5) * HOUR_H }}
                     />
                   ))}
@@ -1101,7 +1114,7 @@
                   {isToday && (
                     <div
                       className="absolute left-0 right-0 z-20 pointer-events-none"
-                      style={{ top: nowMin }}
+                      style={{ top: nowMin * PX_PER_MIN }}
                     >
                       <div className="relative">
                         <div className="absolute -left-1 -top-1 w-2.5 h-2.5 rounded-full bg-red-500"></div>
@@ -1114,8 +1127,12 @@
                     <div
                       className="absolute left-2 right-2 rounded-lg bg-indigo-500/20 border-2 border-indigo-500/50 pointer-events-none z-10"
                       style={{
-                        top: Math.min(selecting.startMin, selecting.endMin),
-                        height: Math.abs(selecting.endMin - selecting.startMin),
+                        top:
+                          Math.min(selecting.startMin, selecting.endMin) *
+                          PX_PER_MIN,
+                        height:
+                          Math.abs(selecting.endMin - selecting.startMin) *
+                          PX_PER_MIN,
                       }}
                     >
                       <div className="text-[11px] text-indigo-200 px-2 py-1 font-medium">
@@ -1140,17 +1157,20 @@
                         drag &&
                         drag.occ.taskId === occ.taskId &&
                         drag.occ.dateISO === occ.dateISO;
-                      let top, height;
+                      let topMin, durMin;
                       if (isDragging) {
-                        top = drag.curStartMin;
-                        height = Math.max(
+                        topMin = drag.curStartMin;
+                        durMin = Math.max(
                           15,
                           drag.curEndMin - drag.curStartMin,
                         );
                       } else {
-                        top = startMin;
-                        height = Math.max(15, endMin - startMin);
+                        topMin = startMin;
+                        durMin = Math.max(15, endMin - startMin);
                       }
+                      // Convert minutes -> pixels so blocks scale with zoom
+                      const topPx = topMin * PX_PER_MIN;
+                      const heightPx = Math.max(15, durMin * PX_PER_MIN) - 2;
                       const isCompleted = occ.task.recurrence
                         ? (occ.task.completedOccurrences || []).includes(
                             occ.dateISO,
@@ -1165,11 +1185,11 @@
                           key={occ.taskId + "|" + occ.dateISO}
                           className="task-block absolute rounded-lg group overflow-hidden z-10 shadow-lg"
                           style={{
-                            top: top + 1,
-                            height: height - 2,
+                            top: topPx + 1,
+                            height: heightPx,
                             left: `calc(${leftPct}% + 4px)`,
                             width: `calc(${laneWidthPct}% - 8px)`,
-                            background: `${color}${isCompleted ? "40" : "e6"}`,
+                            background: `${color}${isCompleted ? "59" : "f2"}`,
                             borderLeft: `3px solid ${color}`,
                             cursor: drag && isDragging ? "grabbing" : "grab",
                           }}
@@ -1186,7 +1206,7 @@
                               e.preventDefault();
                               handleBlockMouseDown(e, occ, "start");
                             }}
-                            className="absolute top-0 left-0 right-0 h-1.5 cursor-ns-resize opacity-0 group-hover:opacity-100 bg-white/30 rounded-tl-lg"
+                            className="absolute top-0 left-0 right-0 h-1.5 cursor-ns-resize opacity-0 group-hover:opacity-100 bg-white/40 rounded-tl-lg"
                           />
                           <div
                             data-edge="end"
@@ -1195,18 +1215,19 @@
                               e.preventDefault();
                               handleBlockMouseDown(e, occ, "end");
                             }}
-                            className="absolute bottom-0 left-0 right-0 h-1.5 cursor-ns-resize opacity-0 group-hover:opacity-100 bg-white/30 rounded-bl-lg"
+                            className="absolute bottom-0 left-0 right-0 h-1.5 cursor-ns-resize opacity-0 group-hover:opacity-100 bg-white/40 rounded-bl-lg"
                           />
                           <div
-                            className={`px-2 py-1 text-[11px] leading-tight ${isCompleted ? "opacity-70" : ""}`}
+                            className={`px-2 py-1 text-[11px] leading-tight ${isCompleted ? "opacity-80" : ""}`}
+                            style={{ textShadow: "0 1px 2px rgba(0,0,0,0.6)" }}
                           >
                             <div
-                              className={`font-semibold truncate ${isCompleted ? "line-through text-white/70" : "text-white"}`}
+                              className={`font-bold truncate ${isCompleted ? "line-through text-white/80" : "text-white"}`}
                             >
                               {occ.task.title}
                             </div>
-                            {height > 30 && (
-                              <div className="text-white/70 text-[10px] truncate">
+                            {heightPx > 30 && (
+                              <div className="text-white font-medium text-[10px] truncate">
                                 {fmtTime(occ.start)} – {fmtTime(occ.end)}
                               </div>
                             )}
