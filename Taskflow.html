@@ -1031,6 +1031,29 @@
         const isToday = toISO(date) === toISO(now);
         const hours = Array.from({ length: 24 }, (_, i) => i);
 
+        // Zoom >= 1.5 (e.g. 200%): 30-min ticks | Zoom >= 2.5: 15-min ticks
+        const stepMinutes = zoom >= 2.5 ? 15 : zoom >= 1.5 ? 30 : 60;
+        const formatTickLabel = (totalMin) => {
+          const h = Math.floor(totalMin / 60);
+          const m = totalMin % 60;
+          const ap = h >= 12 ? "PM" : "AM";
+          const hh = h % 12 || 12;
+          return m === 0 ? `${hh} ${ap}` : `${hh}:${pad(m)} ${ap}`;
+        };
+        const subTicks = useMemo(() => {
+          if (stepMinutes === 60) return [];
+          const list = [];
+          for (let min = stepMinutes; min < 1440; min += stepMinutes) {
+            if (min % 60 !== 0) {
+              list.push({
+                min,
+                isHalfHour: min % 30 === 0,
+              });
+            }
+          }
+          return list;
+        }, [stepMinutes]);
+
         return (
           <div className="flex flex-col h-[calc(100vh-60px)]">
             <div className="flex items-center gap-3 px-6 py-3 border-b border-white/5">
@@ -1097,16 +1120,29 @@
             <div ref={scrollRef} className="flex-1 overflow-y-auto">
               <div className="flex min-h-full">
                 <div
-                  className="w-20 flex-shrink-0 sticky left-0 z-10 bg-[#0a0a0f] relative"
+                  className="w-24 flex-shrink-0 sticky left-0 z-10 bg-[#0d0d14] border-r border-white/15 relative"
                   style={{ height: HOUR_H * 24 }}
                 >
                   {hours.map((h) => (
                     <div
                       key={h}
-                      style={{ top: h * HOUR_H - 7 }}
-                      className="absolute right-0 pr-3 text-[11px] text-gray-400 font-medium text-right"
+                      style={{ top: h * HOUR_H - 8 }}
+                      className="absolute right-0 pr-3 text-xs text-gray-200 font-semibold text-right"
                     >
                       {h === 0 ? "" : hourLabel(h)}
+                    </div>
+                  ))}
+                  {subTicks.map((tick) => (
+                    <div
+                      key={"lbl-" + tick.min}
+                      style={{ top: tick.min * PX_PER_MIN - 7 }}
+                      className={`absolute right-0 pr-3 text-right leading-none ${
+                        tick.isHalfHour
+                          ? "text-[11px] text-gray-300 font-medium"
+                          : "text-[10px] text-gray-400"
+                      }`}
+                    >
+                      {formatTickLabel(tick.min)}
                     </div>
                   ))}
                 </div>
@@ -1114,21 +1150,25 @@
                   ref={gridRef}
                   onMouseDown={handleGridMouseDown}
                   onDoubleClick={handleGridDoubleClick}
-                  className="flex-1 relative border-l border-white/5 select-none"
+                  className="flex-1 relative border-l border-white/15 select-none"
                   style={{ height: HOUR_H * 24 }}
                 >
                   {hours.map((h) => (
                     <div
                       key={h}
-                      className="border-t border-white/[0.07] absolute left-0 right-0"
+                      className="border-t border-white/20 absolute left-0 right-0"
                       style={{ top: h * HOUR_H }}
                     />
                   ))}
-                  {hours.map((h) => (
+                  {subTicks.map((tick) => (
                     <div
-                      key={"h" + h}
-                      className="border-t border-white/[0.03] absolute left-0 right-0"
-                      style={{ top: (h + 0.5) * HOUR_H }}
+                      key={"line-" + tick.min}
+                      className={`absolute left-0 right-0 border-t ${
+                        tick.isHalfHour
+                          ? "border-white/15"
+                          : "border-white/10 border-dashed"
+                      }`}
+                      style={{ top: tick.min * PX_PER_MIN }}
                     />
                   ))}
 
@@ -1210,8 +1250,10 @@
                             height: heightPx,
                             left: `calc(${leftPct}% + 4px)`,
                             width: `calc(${laneWidthPct}% - 8px)`,
-                            background: `${color}${isCompleted ? "59" : "f2"}`,
-                            borderLeft: `3px solid ${color}`,
+                            background: `${color}${isCompleted ? "80" : "ff"}`,
+                            border: "1px solid rgba(255, 255, 255, 0.28)",
+                            borderLeft: `4px solid #ffffff`,
+                            boxShadow: "0 2px 10px rgba(0, 0, 0, 0.65)",
                             cursor: drag && isDragging ? "grabbing" : "grab",
                           }}
                           onMouseDown={(e) => {
