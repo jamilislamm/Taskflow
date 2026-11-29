@@ -232,19 +232,59 @@
           }
           cur = addDays(cur, 1);
         }
-        return occ
+        const baseOcc = occ
           .filter((o) => !task.exceptions?.includes(o.dateISO))
           .map((o) => {
             const ov = task.overrides?.[o.dateISO];
+            const effectiveStart = ov?.startDateTime || o.start.toISOString();
+            const effectiveEnd = ov?.endDateTime || o.end.toISOString();
+            const effectiveDateISO = toISO(new Date(effectiveStart));
             return {
               taskId: task.id,
-              dateISO: o.dateISO,
-              start: ov?.startDateTime || o.start.toISOString(),
-              end: ov?.endDateTime || o.end.toISOString(),
+              dateISO: effectiveDateISO,
+              originalDateISO: o.dateISO,
+              start: effectiveStart,
+              end: effectiveEnd,
               task: { ...task, ...(ov || {}) },
               isOverride: !!ov,
             };
           });
+
+        // Also include any overrides whose moved date falls in range even if original day was before startFrom
+        if (task.overrides && fromDay) {
+          const existingKeys = new Set(
+            baseOcc.map((x) => `${x.originalDateISO}|${x.start}`),
+          );
+          for (const [origDate, ov] of Object.entries(task.overrides)) {
+            if (!ov?.startDateTime) continue;
+            if (task.exceptions?.includes(origDate)) continue;
+            const movedStart = new Date(ov.startDateTime);
+            const movedDateISO = toISO(movedStart);
+            if (movedDateISO !== origDate && movedStart >= fromDay) {
+              const movedEnd =
+                ov.endDateTime ||
+                new Date(
+                  movedStart.getTime() +
+                    (new Date(task.endDateTime) - new Date(task.startDateTime)),
+                ).toISOString();
+              const key = `${origDate}|${ov.startDateTime}`;
+              if (!existingKeys.has(key)) {
+                existingKeys.add(key);
+                baseOcc.push({
+                  taskId: task.id,
+                  dateISO: movedDateISO,
+                  originalDateISO: origDate,
+                  start: ov.startDateTime,
+                  end: movedEnd,
+                  task: { ...task, ...ov },
+                  isOverride: true,
+                });
+              }
+            }
+          }
+        }
+
+        return baseOcc;
       }
 
       function expandTask(task, from, to) {
@@ -267,7 +307,8 @@
           }
           return [];
         }
-        const all = generateAllOccurrences(task, from) || [];
+        const lookbackFrom = addDays(startOfDay(from), -14);
+        const all = generateAllOccurrences(task, lookbackFrom) || [];
         return all.filter((o) => {
           const s = new Date(o.start);
           return s >= from && s <= to;
@@ -788,11 +829,30 @@
         const [drag, setDrag] = useState(null);
         const [selecting, setSelecting] = useState(null);
 
+        const scrollToNow = useCallback(
+          (smooth = false) => {
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                const el = scrollRef.current;
+                if (!el) return;
+                const cur = new Date();
+                const curMin = cur.getHours() * 60 + cur.getMinutes();
+                const nowY = curMin * (Math.round(60 * zoom) / 60);
+                const offset = Math.min(180, el.clientHeight * 0.3);
+                const target = Math.max(0, nowY - offset);
+                el.scrollTo({
+                  top: target,
+                  behavior: smooth ? "smooth" : "auto",
+                });
+              });
+            });
+          },
+          [zoom],
+        );
+
         useEffect(() => {
-          if (scrollRef.current) {
-            const now = new Date();
-            const target = Math.max(0, (now.getHours() - 2) * HOUR_H);
-            scrollRef.current.scrollTop = target;
+          if (toISO(date) === toISO(new Date())) {
+            scrollToNow(false);
           }
         }, []);
 
@@ -1320,6 +1380,7 @@
       /* ============ TASK MODAL ============ */
       function TaskModal({ mode, initial, onClose, onSave, onDelete }) {
         const task = initial?.task;
+        const occ = initial?.occ;
         const prefill = initial?.prefill;
         const isEdit = mode === "edit";
 
@@ -1331,16 +1392,17 @@
         const [tags, setTags] = useState(task?.tags || []);
 
         const startSrc =
+          occ?.start ||
           task?.startDateTime ||
           prefill?.startDateTime ||
           new Date().toISOString();
         const endSrc =
+          occ?.end ||
           task?.endDateTime ||
           prefill?.endDateTime ||
           new Date(Date.now() + 3600000).toISOString();
-        const [startDate, setStartDate] = useState(toISO(new Date(startSrc)));
+        const [taskDate, setTaskDate] = useState(toISO(new Date(startSrc)));
         const [startTime, setStartTime] = useState(toHHMM(new Date(startSrc)));
-        const [endDate, setEndDate] = useState(toISO(new Date(endSrc)));
         const [endTime, setEndTime] = useState(toHHMM(new Date(endSrc)));
 
         const initialMode = task?.recurrence
@@ -1405,14 +1467,14 @@
               {
                 daysOfWeek: repeatDays.length
                   ? repeatDays
-                  : [new Date(startDate + "T00:00:00").getDay()],
+                  : [new Date(taskDate + "T00:00:00").getDay()],
                 startTime,
                 durationMinutes: 60,
               },
             ]);
           }
           if (newMode === "recurring" && repeatDays.length === 0) {
-            setRepeatDays([new Date(startDate + "T00:00:00").getDay()]);
+            setRepeatDays([new Date(taskDate + "T00:00:00").getDay()]);
           }
           setRecurMode(newMode);
         };
@@ -1427,7 +1489,7 @@
           setAdvSlots((s) => [
             ...s,
             {
-              daysOfWeek: [new Date(startDate + "T00:00:00").getDay()],
+              daysOfWeek: [new Date(taskDate + "T00:00:00").getDay()],
               startTime: "09:00",
               durationMinutes: 60,
             },
@@ -1461,15 +1523,21 @@
           let masterStart, masterEnd;
 
           if (recurMode === "one-off") {
-            masterStart = new Date(startDate + "T" + startTime);
-            masterEnd = new Date(endDate + "T" + endTime);
+            masterStart = new Date(taskDate + "T" + startTime);
+            masterEnd = new Date(taskDate + "T" + endTime);
             if (masterEnd <= masterStart)
-              return alert("End must be after start");
+              return alert(
+                "End time must be after start time on the same date",
+              );
           } else if (recurMode === "recurring") {
             if (repeatDays.length === 0)
               return alert("Pick at least one day to repeat");
-            const baseStart = new Date(startDate + "T" + startTime);
-            const baseEnd = new Date(endDate + "T" + endTime);
+            const baseStart = new Date(taskDate + "T" + startTime);
+            const baseEnd = new Date(taskDate + "T" + endTime);
+            if (baseEnd <= baseStart)
+              return alert(
+                "End time must be after start time on the same date",
+              );
             const durationMin = Math.max(15, (baseEnd - baseStart) / 60000);
             masterStart = baseStart;
             masterEnd = baseEnd;
@@ -1499,7 +1567,7 @@
                 return alert("Every slot needs at least one day selected");
             }
             const firstSlot = advSlots[0];
-            const anchorDate = new Date(startDate + "T00:00:00");
+            const anchorDate = new Date(taskDate + "T00:00:00");
             const [fh, fm] = firstSlot.startTime.split(":").map(Number);
             masterStart = new Date(anchorDate);
             masterStart.setHours(fh, fm, 0, 0);
@@ -1692,46 +1760,41 @@
                   </div>
                 </div>
 
-                {/* START/END — ALWAYS VISIBLE */}
+                {/* DATE & START/END TIME — ALWAYS VISIBLE */}
                 {recurMode !== "advanced" && (
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div>
                       <label className="text-xs text-gray-400 font-medium mb-1.5 block">
-                        Start *
+                        Date *
                       </label>
-                      <div className="flex gap-2">
-                        <input
-                          type="date"
-                          value={startDate}
-                          onChange={(e) => setStartDate(e.target.value)}
-                          className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
-                        />
-                        <input
-                          type="time"
-                          value={startTime}
-                          onChange={(e) => setStartTime(e.target.value)}
-                          className="w-28 bg-white/5 border border-white/10 rounded-lg px-2 py-2 text-sm"
-                        />
-                      </div>
+                      <input
+                        type="date"
+                        value={taskDate}
+                        onChange={(e) => setTaskDate(e.target.value)}
+                        className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
+                      />
                     </div>
                     <div>
                       <label className="text-xs text-gray-400 font-medium mb-1.5 block">
-                        End *
+                        Start Time *
                       </label>
-                      <div className="flex gap-2">
-                        <input
-                          type="date"
-                          value={endDate}
-                          onChange={(e) => setEndDate(e.target.value)}
-                          className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
-                        />
-                        <input
-                          type="time"
-                          value={endTime}
-                          onChange={(e) => setEndTime(e.target.value)}
-                          className="w-28 bg-white/5 border border-white/10 rounded-lg px-2 py-2 text-sm"
-                        />
-                      </div>
+                      <input
+                        type="time"
+                        value={startTime}
+                        onChange={(e) => setStartTime(e.target.value)}
+                        className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs text-gray-400 font-medium mb-1.5 block">
+                        End Time *
+                      </label>
+                      <input
+                        type="time"
+                        value={endTime}
+                        onChange={(e) => setEndTime(e.target.value)}
+                        className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
+                      />
                     </div>
                   </div>
                 )}
@@ -1857,8 +1920,8 @@
                         </label>
                         <input
                           type="date"
-                          value={startDate}
-                          onChange={(e) => setStartDate(e.target.value)}
+                          value={taskDate}
+                          onChange={(e) => setTaskDate(e.target.value)}
                           className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-sm"
                         />
                       </div>
@@ -2308,7 +2371,12 @@
         const handleNewTask = (prefill) =>
           setModal({ mode: "create", prefill });
         const handleEditOcc = (occ) =>
-          setModal({ mode: "edit", task: occ.task, dateISO: occ.dateISO });
+          setModal({
+            mode: "edit",
+            task: occ.task,
+            occ,
+            dateISO: occ.originalDateISO || occ.dateISO,
+          });
 
         const handleSaveNew = (changes) => {
           const newTask = {
