@@ -232,14 +232,48 @@
           }
           cur = addDays(cur, 1);
         }
-        const baseOcc = occ
-          .filter((o) => !task.exceptions?.includes(o.dateISO))
-          .map((o) => {
-            const ov = task.overrides?.[o.dateISO];
+        const baseOcc = [];
+        const byDate = new Map();
+        for (const o of occ) {
+          if (task.exceptions?.includes(o.dateISO)) continue;
+          if (!byDate.has(o.dateISO)) byDate.set(o.dateISO, []);
+          byDate.get(o.dateISO).push(o);
+        }
+        for (const [dateISO, dayOccs] of byDate) {
+          const ov = task.overrides?.[dateISO];
+          // Occurrence moved to another day: handled by the moved-override block below
+          const movedAway =
+            ov?.startDateTime && toISO(new Date(ov.startDateTime)) !== dateISO;
+          if (movedAway) continue;
+          if (ov?.timeSlots && ov.timeSlots.length) {
+            // This occurrence was individually edited with its own time slot(s)
+            const day = new Date(dateISO + "T00:00:00");
+            ov.timeSlots.forEach((s, idx) => {
+              const [sh, sm] = s.startTime.split(":").map(Number);
+              const [eh, em] = s.endTime.split(":").map(Number);
+              const start = new Date(day);
+              start.setHours(sh, sm, 0, 0);
+              const end = new Date(day);
+              end.setHours(eh, em, 0, 0);
+              if (end <= start) end.setDate(end.getDate() + 1); // overnight
+              baseOcc.push({
+                taskId: task.id,
+                dateISO,
+                originalDateISO: dateISO,
+                start: start.toISOString(),
+                end: end.toISOString(),
+                task: { ...task, ...ov },
+                isOverride: true,
+                slotIndex: idx,
+              });
+            });
+            continue;
+          }
+          for (const o of dayOccs) {
             const effectiveStart = ov?.startDateTime || o.start.toISOString();
             const effectiveEnd = ov?.endDateTime || o.end.toISOString();
             const effectiveDateISO = toISO(new Date(effectiveStart));
-            return {
+            baseOcc.push({
               taskId: task.id,
               dateISO: effectiveDateISO,
               originalDateISO: o.dateISO,
@@ -247,8 +281,9 @@
               end: effectiveEnd,
               task: { ...task, ...(ov || {}) },
               isOverride: !!ov,
-            };
-          });
+            });
+          }
+        }
 
         // Also include any overrides whose moved date falls in range even if original day was before startFrom
         if (task.overrides && fromDay) {
@@ -261,6 +296,33 @@
             const movedStart = new Date(ov.startDateTime);
             const movedDateISO = toISO(movedStart);
             if (movedDateISO !== origDate && movedStart >= fromDay) {
+              if (ov.timeSlots && ov.timeSlots.length) {
+                const day = new Date(movedDateISO + "T00:00:00");
+                ov.timeSlots.forEach((s, idx) => {
+                  const [sh, sm] = s.startTime.split(":").map(Number);
+                  const [eh, em] = s.endTime.split(":").map(Number);
+                  const start = new Date(day);
+                  start.setHours(sh, sm, 0, 0);
+                  const end = new Date(day);
+                  end.setHours(eh, em, 0, 0);
+                  if (end <= start) end.setDate(end.getDate() + 1);
+                  const key = `${origDate}|${start.toISOString()}`;
+                  if (!existingKeys.has(key)) {
+                    existingKeys.add(key);
+                    baseOcc.push({
+                      taskId: task.id,
+                      dateISO: movedDateISO,
+                      originalDateISO: origDate,
+                      start: start.toISOString(),
+                      end: end.toISOString(),
+                      task: { ...task, ...ov },
+                      isOverride: true,
+                      slotIndex: idx,
+                    });
+                  }
+                });
+                continue;
+              }
               const movedEnd =
                 ov.endDateTime ||
                 new Date(
@@ -289,23 +351,51 @@
 
       function expandTask(task, from, to) {
         if (!task.recurrence) {
-          const s = new Date(task.startDateTime);
-          if (s >= from && s <= to) {
-            const dateISO = toISO(s);
-            if (task.exceptions?.includes(dateISO)) return [];
-            const ov = task.overrides?.[dateISO];
-            return [
-              {
+          const s0 = new Date(task.startDateTime);
+          const dateISO = toISO(s0);
+          if (task.exceptions?.includes(dateISO)) return [];
+          const ov = task.overrides?.[dateISO];
+          // Occurrence may have been moved to another day via override
+          const effDateISO =
+            ov?.startDateTime && toISO(new Date(ov.startDateTime)) !== dateISO
+              ? toISO(new Date(ov.startDateTime))
+              : dateISO;
+          const slots =
+            ov?.timeSlots && ov.timeSlots.length
+              ? ov.timeSlots
+              : task.timeSlots && task.timeSlots.length
+                ? task.timeSlots
+                : [
+                    {
+                      startTime: toHHMM(new Date(task.startDateTime)),
+                      endTime: toHHMM(new Date(task.endDateTime)),
+                    },
+                  ];
+          const day = new Date(effDateISO + "T00:00:00");
+          const results = [];
+          slots.forEach((s, idx) => {
+            const [sh, sm] = s.startTime.split(":").map(Number);
+            const [eh, em] = s.endTime.split(":").map(Number);
+            const start = new Date(day);
+            start.setHours(sh, sm, 0, 0);
+            const end = new Date(day);
+            end.setHours(eh, em, 0, 0);
+            if (end <= start) end = addDays(end, 1); // overnight slot
+            const st = start.toISOString();
+            const en = end.toISOString();
+            if (new Date(st) <= to && new Date(en) >= from) {
+              results.push({
                 taskId: task.id,
-                dateISO,
-                start: ov?.startDateTime || task.startDateTime,
-                end: ov?.endDateTime || task.endDateTime,
+                dateISO: effDateISO,
+                slotIndex: idx,
+                start: st,
+                end: en,
                 task: { ...task, ...(ov || {}) },
                 isOverride: !!ov,
-              },
-            ];
-          }
-          return [];
+              });
+            }
+          });
+          return results;
         }
         const lookbackFrom = addDays(startOfDay(from), -14);
         const all = generateAllOccurrences(task, lookbackFrom) || [];
@@ -352,11 +442,12 @@
         const durationMin = Math.max(15, (newEnd - newStart) / 60000);
         const newStartTime = toHHMM(newStart);
 
-        const newRules = original.recurrence.rules.map((r) => ({
-          ...r,
-          startTime: newStartTime,
-          durationMinutes: durationMin,
-        }));
+        const origStartHM = toHHMM(new Date(original.startDateTime));
+        const newRules = original.recurrence.rules.map((r) =>
+          r.startTime === origStartHM
+            ? { ...r, startTime: newStartTime, durationMinutes: durationMin }
+            : r,
+        );
 
         return {
           ...changes,
@@ -459,11 +550,18 @@
       }
 
       /* ============ TASK ROW ============ */
-      function TaskRow({ occ, onEdit, onToggle, onUnschedule }) {
+      function TaskRow({
+        occ,
+        onEdit,
+        onToggle,
+        onUnschedule,
+        dayEnd,
+        slotCount = 1,
+      }) {
         const now = new Date();
         const start = new Date(occ.start);
         const end = new Date(occ.end);
-        const isPast = end < now;
+        const isPast = (dayEnd ? new Date(dayEnd) : end) < now;
         const isActive = start <= now && now <= end;
         const isFuture = start > now;
         const isCompleted = occ.task.recurrence
@@ -507,12 +605,18 @@
                 >
                   {occ.task.title}
                 </span>
+                {slotCount > 1 && (
+                  <span
+                    title={`${slotCount} blocks on this day`}
+                    className="text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-gray-300 font-medium"
+                  >
+                    {slotCount} slots
+                  </span>
+                )}
                 {occ.task.recurrence && (
                   <Icon name="repeat" className="w-3 h-3 text-gray-500" />
                 )}
-                {(occ.task.reminders || []).length > 0 && (
-                  <Icon name="bell" className="w-3 h-3 text-gray-500" />
-                )}
+
                 {isActive && (
                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500 text-white font-semibold">
                     NOW
@@ -633,24 +737,26 @@
             ? (o.task.completedOccurrences || []).includes(o.dateISO)
             : o.task.completed;
 
-        const overdue = displayOcc.filter((o) => {
-          const end = new Date(o.end);
-          return end < now && !isOccDone(o);
-        });
+        const slotCountByDay = {};
+        for (const o of displayOcc) {
+          const key = o.taskId + "|" + o.dateISO;
+          slotCountByDay[key] = (slotCountByDay[key] || 0) + 1;
+        }
 
-        const nowTasks = displayOcc.filter((o) => {
+        const isSlotOverdue = (o) => !isOccDone(o) && new Date(o.end) < now;
+
+        const isSlotNow = (o) => {
+          if (isOccDone(o)) return false;
           const start = new Date(o.start);
           const end = new Date(o.end);
-          return start <= now && now <= end && !isOccDone(o);
-        });
+          return start <= now && now <= end;
+        };
 
-        const upcoming = displayOcc.filter((o) => {
-          const start = new Date(o.start);
-          const end = new Date(o.end);
-          const isOverdue = end < now && !isOccDone(o);
-          const isNow = start <= now && now <= end && !isOccDone(o);
-          return !isOverdue && !isNow;
-        });
+        const overdue = displayOcc.filter((o) => isSlotOverdue(o));
+        const nowTasks = displayOcc.filter((o) => isSlotNow(o));
+        const upcoming = displayOcc.filter(
+          (o) => !isSlotOverdue(o) && !isSlotNow(o),
+        );
 
         return (
           <div className="max-w-4xl mx-auto px-4 md:px-6 py-6">
@@ -732,8 +838,12 @@
                 <div className="space-y-2">
                   {overdue.map((o) => (
                     <TaskRow
-                      key={o.taskId + "|" + o.dateISO}
+                      key={o.taskId + "|" + o.dateISO + "|" + o.start}
                       occ={o}
+                      dayEnd={o.end}
+                      slotCount={
+                        slotCountByDay[o.taskId + "|" + o.dateISO] || 1
+                      }
                       onEdit={() => onEdit(o)}
                       onToggle={() => onToggleComplete(o)}
                       onUnschedule={() => onUnschedule(o)}
@@ -751,8 +861,12 @@
                 <div className="space-y-2">
                   {nowTasks.map((o) => (
                     <TaskRow
-                      key={o.taskId + "|" + o.dateISO}
+                      key={o.taskId + "|" + o.dateISO + "|" + o.start}
                       occ={o}
+                      dayEnd={o.end}
+                      slotCount={
+                        slotCountByDay[o.taskId + "|" + o.dateISO] || 1
+                      }
                       onEdit={() => onEdit(o)}
                       onToggle={() => onToggleComplete(o)}
                       onUnschedule={() => onUnschedule(o)}
@@ -771,8 +885,9 @@
                 )}
                 {upcoming.map((o) => (
                   <TaskRow
-                    key={o.taskId + "|" + o.dateISO}
+                    key={o.taskId + "|" + o.dateISO + "|" + o.start}
                     occ={o}
+                    dayEnd={o.end}
                     onEdit={() => onEdit(o)}
                     onToggle={() => onToggleComplete(o)}
                     onUnschedule={() => onUnschedule(o)}
@@ -1111,6 +1226,7 @@
               onScopeEdit({
                 task: d.occ.task,
                 dateISO: d.occ.dateISO,
+                slotIndex: d.occ.slotIndex ?? 0,
                 changes,
               });
             } else {
@@ -1330,7 +1446,8 @@
                       const isDragging =
                         drag &&
                         drag.occ.taskId === occ.taskId &&
-                        drag.occ.dateISO === occ.dateISO;
+                        drag.occ.dateISO === occ.dateISO &&
+                        (drag.occ.slotIndex ?? 0) === (occ.slotIndex ?? 0);
                       let topMin, durMin;
                       if (isDragging) {
                         topMin = drag.curStartMin;
@@ -1356,7 +1473,7 @@
                       const leftPct = lane * laneWidthPct;
                       return (
                         <div
-                          key={occ.taskId + "|" + occ.dateISO}
+                          key={occ.taskId + "|" + occ.dateISO + "|" + occ.start}
                           className="task-block absolute rounded-lg group overflow-hidden z-10 shadow-lg"
                           style={{
                             top: topPx + 1,
@@ -1552,11 +1669,60 @@
           ];
         });
 
-        const [reminders, setReminders] = useState(task?.reminders || [10]);
-        const [overdueReminder, setOverdueReminder] = useState(
-          task?.overdueReminder !== false,
-        );
         const [unscheduled, setUnscheduled] = useState(!!task?.unscheduled);
+
+        /* ===== MULTIPLE TIME SLOTS (one-off & basic recurring) ===== */
+        const [timeSlots, setTimeSlots] = useState(() => {
+          if (task?.timeSlots && task.timeSlots.length)
+            return task.timeSlots.map((s) => ({ ...s }));
+          if (task?.recurrence?.rules && task.recurrence.rules.length)
+            return task.recurrence.rules.map((r) => ({
+              startTime: r.startTime,
+              endTime: addMinutesToHHMM(r.startTime, r.durationMinutes),
+            }));
+          return [
+            {
+              startTime: toHHMM(new Date(startSrc)),
+              endTime: toHHMM(new Date(endSrc)),
+            },
+          ];
+        });
+
+        const slotDuration = (s) => {
+          const [sh, sm] = s.startTime.split(":").map(Number);
+          const [eh, em] = s.endTime.split(":").map(Number);
+          let d = eh * 60 + em - (sh * 60 + sm);
+          if (d <= 0) d += 1440; // overnight
+          return d;
+        };
+        const addTimeSlot = () =>
+          setTimeSlots((s) => [...s, { startTime: "09:00", endTime: "10:00" }]);
+        const removeTimeSlotAt = (i) =>
+          setTimeSlots((s) => s.filter((_, j) => j !== i));
+        const setSlotStart = (i, v) =>
+          setTimeSlots((s) => {
+            const d = slotDuration(s[i]);
+            return s.map((x, j) =>
+              j === i
+                ? { ...x, startTime: v, endTime: addMinutesToHHMM(v, d) }
+                : x,
+            );
+          });
+        const setSlotEnd = (i, v) =>
+          setTimeSlots((s) =>
+            s.map((x, j) => (j === i ? { ...x, endTime: v } : x)),
+          );
+        const setSlotDuration = (i, raw) => {
+          const mins = parseInt(raw, 10);
+          if (Number.isNaN(mins) || mins <= 0) return;
+          setTimeSlots((s) =>
+            s.map((x, j) =>
+              j === i
+                ? { ...x, endTime: addMinutesToHHMM(x.startTime, mins) }
+                : x,
+            ),
+          );
+        };
 
         const handleModeChange = (newMode) => {
           if (
@@ -1624,32 +1790,35 @@
           let masterStart, masterEnd;
 
           if (recurMode === "one-off") {
-            masterStart = new Date(taskDate + "T" + startTime);
-            masterEnd = new Date(taskDate + "T" + endTime);
+            if (timeSlots.length === 0)
+              return alert("Add at least one time slot");
+            const firstSlot = timeSlots[0];
+            masterStart = new Date(taskDate + "T" + firstSlot.startTime);
+            masterEnd = new Date(taskDate + "T" + firstSlot.endTime);
             if (masterEnd <= masterStart) {
               masterEnd = addDays(masterEnd, 1);
             }
           } else if (recurMode === "recurring") {
             if (repeatDays.length === 0)
               return alert("Pick at least one day to repeat");
-            const baseStart = new Date(taskDate + "T" + startTime);
-            let baseEnd = new Date(taskDate + "T" + endTime);
+            if (timeSlots.length === 0)
+              return alert("Add at least one time slot");
+            const firstSlot = timeSlots[0];
+            const baseStart = new Date(taskDate + "T" + firstSlot.startTime);
+            let baseEnd = new Date(taskDate + "T" + firstSlot.endTime);
             if (baseEnd <= baseStart) {
               baseEnd = addDays(baseEnd, 1);
             }
-            const durationMin = Math.max(15, (baseEnd - baseStart) / 60000);
             masterStart = baseStart;
             masterEnd = baseEnd;
             recurrence = {
               interval: Math.max(1, parseInt(interval) || 1),
               intervalUnit,
-              rules: [
-                {
-                  daysOfWeek: [...repeatDays].sort(),
-                  startTime,
-                  durationMinutes: durationMin,
-                },
-              ],
+              rules: timeSlots.map((s) => ({
+                daysOfWeek: [...repeatDays].sort(),
+                startTime: s.startTime,
+                durationMinutes: Math.max(15, slotDuration(s)),
+              })),
               endType,
               endAfter:
                 endType === "after"
@@ -1701,9 +1870,11 @@
             tags,
             startDateTime: masterStart.toISOString(),
             endDateTime: masterEnd.toISOString(),
+            timeSlots: timeSlots.map((s) => ({
+              startTime: s.startTime,
+              endTime: s.endTime,
+            })),
             recurrence,
-            reminders: reminders.filter((r) => r > 0).sort((a, b) => b - a),
-            overdueReminder,
             unscheduled,
           };
           onSave(changes);
@@ -1859,84 +2030,92 @@
                   </div>
                 </div>
 
-                {/* DATE & START/END TIME — ALWAYS VISIBLE */}
+                {/* DATE & MULTIPLE TIME SLOTS — one-off & basic recurring */}
                 {recurMode !== "advanced" && (
                   <div className="space-y-2.5">
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                      <div>
-                        <label className="text-xs text-gray-400 font-medium mb-1.5 block">
-                          Date *
-                        </label>
-                        <input
-                          type="date"
-                          value={taskDate}
-                          onChange={(e) => setTaskDate(e.target.value)}
-                          className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs text-gray-400 font-medium mb-1.5 block">
-                          Start Time *
-                        </label>
-                        <input
-                          type="time"
-                          value={startTime}
-                          onChange={(e) =>
-                            handleStartTimeChange(e.target.value)
-                          }
-                          className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs text-gray-400 font-medium mb-1.5 block">
-                          Duration (min)
-                        </label>
-                        <input
-                          type="number"
-                          min="1"
-                          max="1440"
-                          value={durationMinInput}
-                          onChange={(e) => handleDurationChange(e.target.value)}
-                          placeholder="e.g. 25"
-                          className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs text-gray-400 font-medium mb-1.5 block">
-                          End Time *
-                        </label>
-                        <input
-                          type="time"
-                          value={endTime}
-                          onChange={(e) => handleEndTimeChange(e.target.value)}
-                          className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
-                        />
-                        {isNextDayEnd && (
-                          <span className="text-[10px] text-indigo-300 mt-1 block">
-                            Next day (overnight)
-                          </span>
-                        )}
-                      </div>
+                    <div>
+                      <label className="text-xs text-gray-400 font-medium mb-1.5 block">
+                        Date *
+                      </label>
+                      <input
+                        type="date"
+                        value={taskDate}
+                        onChange={(e) => setTaskDate(e.target.value)}
+                        className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
+                      />
                     </div>
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[11px] text-gray-500">
-                        Quick min:
-                      </span>
-                      {[5, 10, 15, 20, 25, 30, 45, 60].map((m) => (
-                        <button
-                          type="button"
-                          key={m}
-                          onClick={() => handleDurationChange(m)}
-                          className={`text-[11px] px-2 py-0.5 rounded transition ${
-                            Number(durationMinInput) === m
-                              ? "bg-indigo-600 text-white"
-                              : "bg-white/5 hover:bg-white/10 text-gray-300"
-                          }`}
-                        >
-                          {m}m
-                        </button>
-                      ))}
+
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs text-gray-400 font-medium">
+                        Time slots ({timeSlots.length})
+                      </label>
+                      <button
+                        type="button"
+                        onClick={addTimeSlot}
+                        className="text-xs text-indigo-400 hover:text-indigo-300"
+                      >
+                        + Add another time
+                      </button>
                     </div>
+
+                    {timeSlots.map((slot, i) => (
+                      <div
+                        key={i}
+                        className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-3 rounded-xl bg-white/[0.02] border border-white/5"
+                      >
+                        <div>
+                          <label className="text-xs text-gray-500 mb-1 block">
+                            Start {timeSlots.length > 1 ? `#${i + 1}` : ""} *
+                          </label>
+                          <input
+                            type="time"
+                            value={slot.startTime}
+                            onChange={(e) => setSlotStart(i, e.target.value)}
+                            className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-gray-500 mb-1 block">
+                            Duration (min)
+                          </label>
+                          <input
+                            type="number"
+                            min="1"
+                            max="1440"
+                            value={slotDuration(slot)}
+                            onChange={(e) => setSlotDuration(i, e.target.value)}
+                            className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-gray-500 mb-1 block">
+                            End *
+                          </label>
+                          <input
+                            type="time"
+                            value={slot.endTime}
+                            onChange={(e) => setSlotEnd(i, e.target.value)}
+                            className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm"
+                          />
+                          {slot.endTime <= slot.startTime && (
+                            <span className="text-[10px] text-indigo-300 mt-1 block">
+                              Next day (overnight)
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-end">
+                          {timeSlots.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => removeTimeSlotAt(i)}
+                              className="text-xs px-3 py-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-300 w-full"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
 
@@ -1945,7 +2124,7 @@
                   <div className="space-y-4 p-4 rounded-xl bg-white/[0.02] border border-white/5">
                     <div>
                       <label className="text-xs text-gray-400 font-medium mb-2 block">
-                        Repeat on (uses the start/end times above)
+                        Repeat on (uses the time slots above)
                       </label>
                       <div className="flex flex-wrap gap-1 mb-2">
                         <button
@@ -2209,48 +2388,7 @@
                 )}
 
                 <div>
-                  <label className="text-xs text-gray-400 font-medium flex items-center gap-1.5 mb-2">
-                    <Icon name="bell" className="w-3.5 h-3.5" /> Reminders (min
-                    before)
-                  </label>
-                  <div className="flex flex-wrap gap-1.5 mb-2">
-                    {reminders.map((r, i) => (
-                      <span
-                        key={i}
-                        className="text-xs px-2 py-1 rounded bg-indigo-500/20 text-indigo-200 flex items-center gap-1"
-                      >
-                        {r} min
-                        <button
-                          onClick={() =>
-                            setReminders((rs) => rs.filter((_, j) => j !== i))
-                          }
-                          className="hover:text-red-400"
-                        >
-                          <Icon name="close" className="w-3 h-3" />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                  <div className="flex gap-1.5 flex-wrap">
-                    {[5, 10, 30, 60, 120].map((m) => (
-                      <button
-                        key={m}
-                        onClick={() => setReminders((rs) => [...rs, m])}
-                        className="text-xs px-2 py-1 rounded bg-white/5 hover:bg-white/10 text-gray-400"
-                      >
-                        +{m}m
-                      </button>
-                    ))}
-                  </div>
-                  <label className="flex items-center gap-2 text-xs text-gray-400 mt-3">
-                    <input
-                      type="checkbox"
-                      checked={overdueReminder}
-                      onChange={(e) => setOverdueReminder(e.target.checked)}
-                    />
-                    Notify when task becomes overdue
-                  </label>
-                  <label className="flex items-center gap-2 text-xs text-gray-400 mt-2">
+                  <label className="flex items-center gap-2 text-xs text-gray-400">
                     <input
                       type="checkbox"
                       checked={unscheduled}
@@ -2418,25 +2556,6 @@
         );
       }
 
-      /* ============ TOASTS ============ */
-      function Toasts({ items }) {
-        return (
-          <div className="fixed bottom-4 right-4 z-[80] space-y-2 pointer-events-none">
-            {items.map((t) => (
-              <div
-                key={t.id}
-                className={`anim-slide rounded-lg px-4 py-3 shadow-2xl border min-w-[260px] max-w-sm pointer-events-auto ${t.type === "warn" ? "bg-red-950/90 border-red-500/40" : t.type === "success" ? "bg-emerald-950/90 border-emerald-500/40" : "bg-indigo-950/90 border-indigo-500/40"}`}
-              >
-                <div className="text-sm font-medium text-white">{t.title}</div>
-                {t.desc && (
-                  <div className="text-xs text-gray-300 mt-0.5">{t.desc}</div>
-                )}
-              </div>
-            ))}
-          </div>
-        );
-      }
-
       /* ============ APP ============ */
       function App() {
         const [tasks, setTasks, storageError] = useLocalStorage(
@@ -2448,26 +2567,6 @@
         const [modal, setModal] = useState(null);
         const [pendingScope, setPendingScope] = useState(null);
         const [pendingDeleteScope, setPendingDeleteScope] = useState(null);
-        const [toasts, setToasts] = useState([]);
-
-        const pushToast = useCallback((title, desc, type = "info") => {
-          const id = Date.now() + Math.random();
-          setToasts((ts) => [...ts, { id, title, desc, type }]);
-          setTimeout(
-            () => setToasts((ts) => ts.filter((t) => t.id !== id)),
-            5000,
-          );
-        }, []);
-
-        useEffect(() => {
-          if (storageError) {
-            pushToast(
-              "Storage warning",
-              "Data may not persist (localStorage blocked). Open via a local server or check browser settings.",
-              "warn",
-            );
-          }
-        }, [storageError]);
 
         const handleNewTask = (prefill) =>
           setModal({ mode: "create", prefill });
@@ -2492,7 +2591,6 @@
           };
           setTasks((prev) => [...prev, newTask]);
           setModal(null);
-          pushToast("Task created", changes.title, "success");
         };
 
         const applyEdit = (taskId, dateISO, changes, scope) => {
@@ -2514,10 +2612,59 @@
             if (scope === "this") {
               // Strip recurrence from override (can't change recurrence for a single occurrence)
               const { recurrence, ...rest } = changes;
+              const existingOv = original.overrides?.[dateISO] || {};
               const override = {
-                ...(original.overrides?.[dateISO] || {}),
+                ...existingOv,
                 ...rest,
               };
+              // Convert the edited time(s) into occurrence-specific slot(s) while preserving other slots on that day
+              if (rest.startDateTime && rest.endDateTime) {
+                const targetDateISO = toISO(new Date(rest.startDateTime));
+                const updatedSlot = {
+                  startTime: toHHMM(new Date(rest.startDateTime)),
+                  endTime: toHHMM(new Date(rest.endDateTime)),
+                };
+                if (rest.timeSlots && rest.timeSlots.length) {
+                  override.timeSlots = rest.timeSlots;
+                } else {
+                  const baseSlots =
+                    existingOv.timeSlots && existingOv.timeSlots.length
+                      ? existingOv.timeSlots.map((s) => ({ ...s }))
+                      : original.timeSlots && original.timeSlots.length
+                        ? original.timeSlots.map((s) => ({ ...s }))
+                        : (original.recurrence?.rules || []).map((r) => {
+                            const [sh, sm] = r.startTime.split(":").map(Number);
+                            const endTotal =
+                              (((sh * 60 + sm + (r.durationMinutes || 60)) %
+                                1440) +
+                                1440) %
+                              1440;
+                            return {
+                              startTime: r.startTime,
+                              endTime: `${pad(Math.floor(endTotal / 60))}:${pad(endTotal % 60)}`,
+                            };
+                          });
+                  const idx =
+                    typeof pendingScope?.slotIndex === "number"
+                      ? pendingScope.slotIndex
+                      : 0;
+                  if (
+                    baseSlots.length > 0 &&
+                    idx >= 0 &&
+                    idx < baseSlots.length
+                  ) {
+                    baseSlots[idx] = updatedSlot;
+                    override.timeSlots = baseSlots;
+                  } else {
+                    override.timeSlots = [updatedSlot];
+                  }
+                }
+                if (targetDateISO === dateISO) {
+                  // Same day: slot-based override replaces rule times for this day only
+                  delete override.startDateTime;
+                  delete override.endDateTime;
+                }
+              }
               return prev.map((t) =>
                 t.id === taskId
                   ? {
@@ -2597,12 +2744,11 @@
             setPendingScope({ task, dateISO, changes });
           } else {
             applyEdit(task.id, null, changes, "all");
-            pushToast("Task updated", changes.title, "success");
           }
         };
 
         const handleScopeSelect = (scope) => {
-          const { task, dateISO, changes } = pendingScope;
+          const { task, dateISO, slotIndex, changes } = pendingScope;
 
           if (scope === "this" && changes?.startDateTime) {
             const targetDateISO = toISO(new Date(changes.startDateTime));
@@ -2625,11 +2771,6 @@
 
               if (sameDayOccs.length > 0) {
                 setPendingScope(null);
-                pushToast(
-                  "Duplicate not allowed",
-                  `${task.title} already has a session on ${targetDateISO}. Choose an empty date.`,
-                  "warn",
-                );
                 alert(
                   `"${task.title}" already exists on ${targetDateISO}. A recurring task cannot duplicate on the same day.`,
                 );
@@ -2640,15 +2781,6 @@
 
           setPendingScope(null);
           applyEdit(task.id, dateISO, changes, scope);
-          pushToast(
-            "Task updated",
-            scope === "all"
-              ? "All occurrences updated"
-              : scope === "following"
-                ? "Series split — future updated"
-                : "This occurrence only",
-            "success",
-          );
         };
 
         const handleDelete = () => {
@@ -2663,7 +2795,6 @@
           }
 
           setTasks((prev) => prev.filter((t) => t.id !== targetTask.id));
-          pushToast("Task deleted", "", "warn");
         };
 
         const handleDeleteScopeSelect = (scope) => {
@@ -2673,7 +2804,6 @@
 
           if (scope === "all") {
             setTasks((prev) => prev.filter((t) => t.id !== task.id));
-            pushToast("Task deleted", "Entire series removed", "warn");
             return;
           }
 
@@ -2693,11 +2823,6 @@
                   updatedAt: new Date().toISOString(),
                 };
               }),
-            );
-            pushToast(
-              "Occurrence deleted",
-              `Skipped on ${dateISO} only`,
-              "warn",
             );
             return;
           }
@@ -2719,11 +2844,6 @@
                   updatedAt: new Date().toISOString(),
                 };
               }),
-            );
-            pushToast(
-              "Future occurrences deleted",
-              `Series ended before ${dateISO}`,
-              "warn",
             );
           }
         };
@@ -2756,7 +2876,6 @@
               t.id === occ.taskId ? { ...t, unscheduled: true } : t,
             ),
           );
-          pushToast("Task parked", "Moved to Unscheduled section", "warn");
         };
 
         const handleReschedule = (task) => {
@@ -2823,8 +2942,6 @@
                 onCancel={() => setPendingDeleteScope(null)}
               />
             )}
-
-            <Toasts items={toasts} />
           </div>
         );
       }
