@@ -755,8 +755,10 @@
         const overdue = displayOcc.filter((o) => isSlotOverdue(o));
         const nowTasks = displayOcc.filter((o) => isSlotNow(o));
         const upcoming = displayOcc.filter(
-          (o) => !isSlotOverdue(o) && !isSlotNow(o),
+          (o) => !isOccDone(o) && !isSlotOverdue(o) && !isSlotNow(o),
         );
+
+        const completedTasks = displayOcc.filter((o) => isOccDone(o));
 
         return (
           <div className="max-w-4xl mx-auto px-4 md:px-6 py-6">
@@ -877,10 +879,12 @@
             )}
 
             {upcoming.length > 0 && (
-              <div className="space-y-2">
-                {(overdue.length > 0 || nowTasks.length > 0) && (
+              <div className="mb-4 space-y-2">
+                {(overdue.length > 0 ||
+                  nowTasks.length > 0 ||
+                  completedTasks.length > 0) && (
                   <div className="text-xs uppercase tracking-wider text-gray-500 mb-2 font-semibold mt-4">
-                    Upcoming
+                    Upcoming ({upcoming.length})
                   </div>
                 )}
                 {upcoming.map((o) => (
@@ -888,6 +892,26 @@
                     key={o.taskId + "|" + o.dateISO + "|" + o.start}
                     occ={o}
                     dayEnd={o.end}
+                    slotCount={slotCountByDay[o.taskId + "|" + o.dateISO] || 1}
+                    onEdit={() => onEdit(o)}
+                    onToggle={() => onToggleComplete(o)}
+                    onUnschedule={() => onUnschedule(o)}
+                  />
+                ))}
+              </div>
+            )}
+
+            {completedTasks.length > 0 && (
+              <div className="mb-4 space-y-2">
+                <div className="text-xs uppercase tracking-wider text-emerald-400/70 mb-2 font-semibold mt-4">
+                  Completed ({completedTasks.length})
+                </div>
+                {completedTasks.map((o) => (
+                  <TaskRow
+                    key={o.taskId + "|" + o.dateISO + "|" + o.start}
+                    occ={o}
+                    dayEnd={o.end}
+                    slotCount={slotCountByDay[o.taskId + "|" + o.dateISO] || 1}
                     onEdit={() => onEdit(o)}
                     onToggle={() => onToggleComplete(o)}
                     onUnschedule={() => onUnschedule(o)}
