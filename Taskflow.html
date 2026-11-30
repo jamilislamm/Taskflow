@@ -2264,9 +2264,7 @@
               <div className="flex items-center justify-between px-6 py-4 border-t border-white/5">
                 {isEdit ? (
                   <button
-                    onClick={() => {
-                      if (confirm("Delete this task?")) onDelete();
-                    }}
+                    onClick={onDelete}
                     className="text-xs text-red-400 hover:text-red-300 flex items-center gap-1"
                   >
                     <Icon name="trash" className="w-3.5 h-3.5" /> Delete task
@@ -2357,6 +2355,69 @@
         );
       }
 
+      /* ============ DELETE SCOPE MODAL ============ */
+      function DeleteScopeModal({ onSelect, onCancel }) {
+        return (
+          <div
+            className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={onCancel}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-[#14141a] rounded-2xl border border-white/10 p-6 anim-slide"
+            >
+              <h3 className="text-lg font-semibold mb-1">
+                Delete recurring task
+              </h3>
+              <p className="text-sm text-gray-400 mb-5">
+                Which occurrences should be deleted?
+              </p>
+              <div className="space-y-2">
+                <button
+                  onClick={() => onSelect("this")}
+                  className="w-full text-left px-4 py-3 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 group"
+                >
+                  <div className="text-sm font-medium text-white">
+                    Only this occurrence
+                  </div>
+                  <div className="text-xs text-gray-500 mt-0.5">
+                    Skip just this single date
+                  </div>
+                </button>
+                <button
+                  onClick={() => onSelect("following")}
+                  className="w-full text-left px-4 py-3 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 group"
+                >
+                  <div className="text-sm font-medium text-white">
+                    This and following occurrences
+                  </div>
+                  <div className="text-xs text-gray-500 mt-0.5">
+                    End the series before this date
+                  </div>
+                </button>
+                <button
+                  onClick={() => onSelect("all")}
+                  className="w-full text-left px-4 py-3 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 group"
+                >
+                  <div className="text-sm font-medium text-red-300">
+                    All occurrences
+                  </div>
+                  <div className="text-xs text-red-400/70 mt-0.5">
+                    Delete the entire task series
+                  </div>
+                </button>
+              </div>
+              <button
+                onClick={onCancel}
+                className="mt-4 w-full py-2 rounded-lg bg-white/5 hover:bg-white/10 text-sm text-gray-400"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        );
+      }
+
       /* ============ TOASTS ============ */
       function Toasts({ items }) {
         return (
@@ -2386,6 +2447,7 @@
         const [currentDate, setCurrentDate] = useState(new Date());
         const [modal, setModal] = useState(null);
         const [pendingScope, setPendingScope] = useState(null);
+        const [pendingDeleteScope, setPendingDeleteScope] = useState(null);
         const [toasts, setToasts] = useState([]);
         const notifiedRef = useRef(new Set());
 
@@ -2692,10 +2754,79 @@
         };
 
         const handleDelete = () => {
-          if (modal?.task) {
-            setTasks((prev) => prev.filter((t) => t.id !== modal.task.id));
-            setModal(null);
-            pushToast("Task deleted", "", "warn");
+          if (!modal?.task) return;
+          const targetTask = modal.task;
+          const targetDateISO = modal.dateISO;
+          setModal(null);
+
+          if (targetTask.recurrence && targetDateISO) {
+            setPendingDeleteScope({ task: targetTask, dateISO: targetDateISO });
+            return;
+          }
+
+          setTasks((prev) => prev.filter((t) => t.id !== targetTask.id));
+          pushToast("Task deleted", "", "warn");
+        };
+
+        const handleDeleteScopeSelect = (scope) => {
+          if (!pendingDeleteScope) return;
+          const { task, dateISO } = pendingDeleteScope;
+          setPendingDeleteScope(null);
+
+          if (scope === "all") {
+            setTasks((prev) => prev.filter((t) => t.id !== task.id));
+            pushToast("Task deleted", "Entire series removed", "warn");
+            return;
+          }
+
+          if (scope === "this") {
+            setTasks((prev) =>
+              prev.map((t) => {
+                if (t.id !== task.id) return t;
+                const nextExceptions = Array.from(
+                  new Set([...(t.exceptions || []), dateISO]),
+                );
+                const nextOverrides = { ...(t.overrides || {}) };
+                delete nextOverrides[dateISO];
+                return {
+                  ...t,
+                  exceptions: nextExceptions,
+                  overrides: nextOverrides,
+                  updatedAt: new Date().toISOString(),
+                };
+              }),
+            );
+            pushToast(
+              "Occurrence deleted",
+              `Skipped on ${dateISO} only`,
+              "warn",
+            );
+            return;
+          }
+
+          if (scope === "following") {
+            const dayBefore = toISO(
+              addDays(new Date(dateISO + "T00:00:00"), -1),
+            );
+            setTasks((prev) =>
+              prev.map((t) => {
+                if (t.id !== task.id) return t;
+                return {
+                  ...t,
+                  recurrence: {
+                    ...t.recurrence,
+                    endType: "on",
+                    endOn: dayBefore,
+                  },
+                  updatedAt: new Date().toISOString(),
+                };
+              }),
+            );
+            pushToast(
+              "Future occurrences deleted",
+              `Series ended before ${dateISO}`,
+              "warn",
+            );
           }
         };
 
@@ -2785,6 +2916,13 @@
               <ScopeModal
                 onSelect={handleScopeSelect}
                 onCancel={() => setPendingScope(null)}
+              />
+            )}
+
+            {pendingDeleteScope && (
+              <DeleteScopeModal
+                onSelect={handleDeleteScopeSelect}
+                onCancel={() => setPendingDeleteScope(null)}
               />
             )}
 
