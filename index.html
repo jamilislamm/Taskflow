@@ -8,6 +8,10 @@
     <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
     <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Firebase compat SDKs: compatible with this single-file React/Babel app -->
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
     <style>
       html,
       body,
@@ -78,6 +82,21 @@
     <div id="root"></div>
     <script type="text/babel">
       const { useState, useEffect, useMemo, useRef, useCallback } = React;
+
+      /* ============ FIREBASE SETUP ============ */
+      const firebaseConfig = {
+        apiKey: "AIzaSyC36Muq5pOUsmI1l8du0MuWisjA1nLZ82s",
+        authDomain: "taskflow-281ab.firebaseapp.com",
+        projectId: "taskflow-281ab",
+        storageBucket: "taskflow-281ab.firebasestorage.app",
+        messagingSenderId: "127397895633",
+        appId: "1:127397895633:web:cb0ec8a54a5e1763de54f0",
+        measurementId: "G-GW2LYMKDNQ",
+      };
+      if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
+      const auth = firebase.auth();
+      const firestore = firebase.firestore();
+      firestore.settings({ ignoreUndefinedProperties: true });
 
       /* ============ UTILS ============ */
       const pad = (n) => String(n).padStart(2, "0");
@@ -2581,7 +2600,7 @@
       }
 
       /* ============ APP ============ */
-      function App() {
+      function TaskFlowWorkspace({ user }) {
         const [tasks, setTasks, storageError] = useLocalStorage(
           "taskflow_v1",
           [],
@@ -2591,6 +2610,126 @@
         const [modal, setModal] = useState(null);
         const [pendingScope, setPendingScope] = useState(null);
         const [pendingDeleteScope, setPendingDeleteScope] = useState(null);
+        const [cloudStatus, setCloudStatus] = useState("Connecting to cloud…");
+        const [cloudError, setCloudError] = useState("");
+        const cloudReady = useRef(false);
+        const lastCloudData = useRef(null);
+        const lastCloudIds = useRef([]);
+
+        // Load this account's cloud tasks. On the first account sync, migrate
+        // existing browser-local tasks only when the cloud collection is empty.
+        useEffect(() => {
+          cloudReady.current = false;
+          lastCloudData.current = null;
+          setCloudStatus("Connecting to cloud…");
+          setCloudError("");
+          const taskCollection = firestore
+            .collection("users")
+            .doc(user.uid)
+            .collection("tasks");
+          const unsubscribe = taskCollection.onSnapshot(
+            async (snapshot) => {
+              try {
+                const remoteTasks = snapshot.docs.map((doc) => ({
+                  ...doc.data(),
+                  id: doc.id,
+                }));
+                const localTasks = (() => {
+                  try {
+                    return JSON.parse(
+                      localStorage.getItem("taskflow_v1") || "[]",
+                    );
+                  } catch {
+                    return [];
+                  }
+                })();
+
+                if (snapshot.empty && localTasks.length > 0) {
+                  const batch = firestore.batch();
+                  localTasks.forEach((task) => {
+                    if (task && task.id)
+                      batch.set(taskCollection.doc(String(task.id)), task);
+                  });
+                  const migrated = JSON.stringify(localTasks);
+                  lastCloudData.current = migrated;
+                  lastCloudIds.current = localTasks.map((task) =>
+                    String(task.id),
+                  );
+                  cloudReady.current = true;
+                  await batch.commit();
+                  setTasks(localTasks);
+                } else {
+                  const serialized = JSON.stringify(remoteTasks);
+                  lastCloudData.current = serialized;
+                  lastCloudIds.current = remoteTasks.map((task) =>
+                    String(task.id),
+                  );
+                  cloudReady.current = true;
+                  setTasks((current) =>
+                    JSON.stringify(current) === serialized
+                      ? current
+                      : remoteTasks,
+                  );
+                }
+                setCloudStatus("Synced");
+                setCloudError("");
+              } catch (error) {
+                console.error("Cloud sync load failed:", error);
+                setCloudStatus("Sync error");
+                setCloudError(error.message || "Could not load cloud tasks.");
+              }
+            },
+            (error) => {
+              console.error("Firestore listener failed:", error);
+              setCloudStatus("Sync error");
+              setCloudError(
+                error.message || "Could not connect to cloud storage.",
+              );
+            },
+          );
+          return () => {
+            cloudReady.current = false;
+            unsubscribe();
+          };
+        }, [user.uid]);
+
+        // Push task additions, edits, completions and deletions to Firestore.
+        useEffect(() => {
+          if (!cloudReady.current || !Array.isArray(tasks)) return;
+          const serialized = JSON.stringify(tasks);
+          if (serialized === lastCloudData.current) return;
+          const taskCollection = firestore
+            .collection("users")
+            .doc(user.uid)
+            .collection("tasks");
+          const nextIds = tasks
+            .filter((task) => task && task.id)
+            .map((task) => String(task.id));
+          const batch = firestore.batch();
+          tasks.forEach((task) => {
+            if (task && task.id)
+              batch.set(taskCollection.doc(String(task.id)), task);
+          });
+          lastCloudIds.current
+            .filter((id) => !nextIds.includes(id))
+            .forEach((id) => {
+              batch.delete(taskCollection.doc(id));
+            });
+          // Update the comparison snapshot before the listener echoes our writes.
+          lastCloudData.current = serialized;
+          lastCloudIds.current = nextIds;
+          batch
+            .commit()
+            .then(() => {
+              setCloudStatus("Synced");
+              setCloudError("");
+            })
+            .catch((error) => {
+              console.error("Cloud sync save failed:", error);
+              setCloudStatus("Sync error");
+              setCloudError(error.message || "Could not save tasks to cloud.");
+            });
+        }, [tasks, user.uid]);
 
         const handleNewTask = (prefill) =>
           setModal({ mode: "create", prefill });
@@ -2919,6 +3058,28 @@
               </div>
             )}
             <TopBar view={view} setView={setView} onNewTask={handleNewTask} />
+            <div className="px-6 py-2 border-b border-white/5 bg-[#0d0d12] flex flex-wrap items-center gap-3 text-xs">
+              <span
+                className={`inline-flex items-center gap-2 ${cloudStatus === "Synced" ? "text-emerald-400" : cloudStatus === "Sync error" ? "text-red-400" : "text-amber-300"}`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${cloudStatus === "Synced" ? "bg-emerald-400" : cloudStatus === "Sync error" ? "bg-red-400" : "bg-amber-300"}`}
+                ></span>
+                {cloudStatus}
+              </span>
+              <span className="text-gray-500 truncate">{user.email}</span>
+              <button
+                onClick={() => auth.signOut()}
+                className="ml-auto text-gray-400 hover:text-white"
+              >
+                Sign out
+              </button>
+            </div>
+            {cloudError && (
+              <div className="px-6 py-2 bg-red-950/40 border-b border-red-500/20 text-red-200 text-xs">
+                Cloud sync: {cloudError}
+              </div>
+            )}
             {view === "task" ? (
               <TaskView
                 tasks={tasks}
@@ -2968,6 +3129,153 @@
             )}
           </div>
         );
+      }
+
+      /* ============ AUTHENTICATION GATE ============ */
+      function AuthScreen() {
+        const [mode, setMode] = useState("login");
+        const [email, setEmail] = useState("");
+        const [password, setPassword] = useState("");
+        const [busy, setBusy] = useState(false);
+        const [error, setError] = useState("");
+
+        const submit = async (event) => {
+          event.preventDefault();
+          setBusy(true);
+          setError("");
+          try {
+            if (mode === "signup") {
+              await auth.createUserWithEmailAndPassword(email.trim(), password);
+            } else {
+              await auth.signInWithEmailAndPassword(email.trim(), password);
+            }
+          } catch (err) {
+            const messages = {
+              "auth/invalid-email": "ইমেইল ঠিকানাটি সঠিক নয়।",
+              "auth/user-not-found": "এই ইমেইলে কোনো অ্যাকাউন্ট পাওয়া যায়নি।",
+              "auth/wrong-password": "পাসওয়ার্ড সঠিক নয়।",
+              "auth/invalid-credential": "ইমেইল অথবা পাসওয়ার্ড সঠিক নয়।",
+              "auth/email-already-in-use":
+                "এই ইমেইলে আগে থেকেই অ্যাকাউন্ট আছে।",
+              "auth/weak-password": "পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।",
+              "auth/too-many-requests":
+                "অনেকবার চেষ্টা করা হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করো।",
+            };
+            setError(
+              messages[err.code] ||
+                err.message ||
+                "লগইন করা যায়নি। আবার চেষ্টা করো।",
+            );
+          } finally {
+            setBusy(false);
+          }
+        };
+
+        return (
+          <div className="min-h-screen bg-[#0a0a0f] text-white flex items-center justify-center p-5">
+            <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#111118] p-7 shadow-2xl">
+              <div className="flex items-center gap-3 mb-7">
+                <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 grid place-items-center font-bold">
+                  TF
+                </div>
+                <div>
+                  <div className="text-xl font-semibold">TaskFlow</div>
+                  <div className="text-xs text-gray-500">
+                    Your tasks, synced everywhere
+                  </div>
+                </div>
+              </div>
+              <h1 className="text-2xl font-semibold mb-2">
+                {mode === "login" ? "Welcome back" : "Create your account"}
+              </h1>
+              <p className="text-sm text-gray-400 mb-6">
+                {mode === "login"
+                  ? "লগইন করে তোমার টাস্কগুলো ফিরে পাও।"
+                  : "নতুন অ্যাকাউন্ট খুলে TaskFlow ব্যবহার শুরু করো।"}
+              </p>
+              <form onSubmit={submit} className="space-y-4">
+                <div>
+                  <label className="block text-sm text-gray-300 mb-2">
+                    Email
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full rounded-lg border border-white/10 bg-black/30 px-4 py-3 text-white outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm text-gray-300 mb-2">
+                    Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength="6"
+                    autoComplete={
+                      mode === "login" ? "current-password" : "new-password"
+                    }
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="At least 6 characters"
+                    className="w-full rounded-lg border border-white/10 bg-black/30 px-4 py-3 text-white outline-none focus:border-indigo-500"
+                  />
+                </div>
+                {error && (
+                  <div className="rounded-lg border border-red-500/20 bg-red-500/10 p-3 text-sm text-red-300">
+                    {error}
+                  </div>
+                )}
+                <button
+                  disabled={busy}
+                  className="w-full rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 py-3 font-medium"
+                >
+                  {busy
+                    ? "Please wait…"
+                    : mode === "login"
+                      ? "Log in"
+                      : "Create account"}
+                </button>
+              </form>
+              <p className="text-sm text-center text-gray-400 mt-6">
+                {mode === "login" ? "নতুন এখানে?" : "আগে থেকেই অ্যাকাউন্ট আছে?"}{" "}
+                <button
+                  onClick={() => {
+                    setMode(mode === "login" ? "signup" : "login");
+                    setError("");
+                  }}
+                  className="text-indigo-400 hover:text-indigo-300 font-medium"
+                >
+                  {mode === "login" ? "Create account" : "Log in"}
+                </button>
+              </p>
+            </div>
+          </div>
+        );
+      }
+
+      function App() {
+        const [user, setUser] = useState(null);
+        const [authLoading, setAuthLoading] = useState(true);
+        useEffect(
+          () =>
+            auth.onAuthStateChanged((nextUser) => {
+              setUser(nextUser);
+              setAuthLoading(false);
+            }),
+          [],
+        );
+        if (authLoading)
+          return (
+            <div className="min-h-screen bg-[#0a0a0f] text-gray-400 grid place-items-center">
+              Loading TaskFlow…
+            </div>
+          );
+        return user ? <TaskFlowWorkspace user={user} /> : <AuthScreen />;
       }
 
       ReactDOM.createRoot(document.getElementById("root")).render(<App />);
