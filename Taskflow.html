@@ -2449,7 +2449,6 @@
         const [pendingScope, setPendingScope] = useState(null);
         const [pendingDeleteScope, setPendingDeleteScope] = useState(null);
         const [toasts, setToasts] = useState([]);
-        const notifiedRef = useRef(new Set());
 
         const pushToast = useCallback((title, desc, type = "info") => {
           const id = Date.now() + Math.random();
@@ -2460,8 +2459,6 @@
           );
         }, []);
 
-        const askedNotificationRef = useRef(false);
-
         useEffect(() => {
           if (storageError) {
             pushToast(
@@ -2471,105 +2468,6 @@
             );
           }
         }, [storageError]);
-
-        // Reminder loop
-        useEffect(() => {
-          const check = () => {
-            const now = new Date();
-            const to = addDays(now, 2);
-            for (const t of tasks) {
-              if (t.unscheduled) continue;
-              const occ = expandTask(t, now, to);
-              for (const o of occ) {
-                const start = new Date(o.start);
-                const end = new Date(o.end);
-                const done = t.recurrence
-                  ? (t.completedOccurrences || []).includes(o.dateISO)
-                  : t.completed;
-                if (done) continue;
-                for (const min of t.reminders || []) {
-                  const rt = new Date(start.getTime() - min * 60000);
-                  const key = `${o.taskId}|${o.dateISO}|r${min}`;
-                  if (
-                    now >= rt &&
-                    now < new Date(rt.getTime() + 60000) &&
-                    !notifiedRef.current.has(key)
-                  ) {
-                    notifiedRef.current.add(key);
-                    pushToast(
-                      `⏰ ${o.task.title}`,
-                      `Starts in ${min} min (${fmtTime(o.start)})`,
-                    );
-                    if ("Notification" in window) {
-                      if (
-                        Notification.permission === "default" &&
-                        !askedNotificationRef.current
-                      ) {
-                        askedNotificationRef.current = true;
-                        Notification.requestPermission()
-                          .then((perm) => {
-                            if (perm === "granted") {
-                              try {
-                                new Notification(o.task.title, {
-                                  body: `Starts in ${min} min`,
-                                });
-                              } catch {}
-                            }
-                          })
-                          .catch(() => {});
-                      } else if (Notification.permission === "granted") {
-                        try {
-                          new Notification(o.task.title, {
-                            body: `Starts in ${min} min`,
-                          });
-                        } catch {}
-                      }
-                    }
-                  }
-                }
-                if (t.overdueReminder) {
-                  const key = `${o.taskId}|${o.dateISO}|ovd`;
-                  if (now > end && !notifiedRef.current.has(key)) {
-                    notifiedRef.current.add(key);
-                    pushToast(
-                      `⚠️ Overdue: ${o.task.title}`,
-                      `Should have ended at ${fmtTime(o.end)}`,
-                      "warn",
-                    );
-                    if ("Notification" in window) {
-                      if (
-                        Notification.permission === "default" &&
-                        !askedNotificationRef.current
-                      ) {
-                        askedNotificationRef.current = true;
-                        Notification.requestPermission()
-                          .then((perm) => {
-                            if (perm === "granted") {
-                              try {
-                                new Notification("Task overdue", {
-                                  body: `${o.task.title} was due at ${fmtTime(o.end)}`,
-                                });
-                              } catch {}
-                            }
-                          })
-                          .catch(() => {});
-                      } else if (Notification.permission === "granted") {
-                        try {
-                          new Notification("Task overdue", {
-                            body: `${o.task.title} was due at ${fmtTime(o.end)}`,
-                          });
-                        } catch {}
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          };
-          check();
-          const iv = setInterval(check, 30000);
-          return () => clearInterval(iv);
-        }, [tasks, pushToast]);
 
         const handleNewTask = (prefill) =>
           setModal({ mode: "create", prefill });
