@@ -2913,35 +2913,6 @@
         const handleScopeSelect = (scope) => {
           const { task, dateISO, slotIndex, changes } = pendingScope;
 
-          if (scope === "this" && changes?.startDateTime) {
-            const targetDateISO = toISO(new Date(changes.startDateTime));
-            if (targetDateISO !== dateISO) {
-              const targetDayStart = startOfDay(
-                new Date(targetDateISO + "T00:00:00"),
-              );
-              const targetDayEnd = endOfDay(
-                new Date(targetDateISO + "T00:00:00"),
-              );
-              const sameDayOccs = expandTask(
-                task,
-                addDays(targetDayStart, -1),
-                addDays(targetDayEnd, 1),
-              ).filter(
-                (o) =>
-                  o.dateISO === targetDateISO &&
-                  (o.originalDateISO || o.dateISO) !== dateISO,
-              );
-
-              if (sameDayOccs.length > 0) {
-                setPendingScope(null);
-                alert(
-                  `"${task.title}" already exists on ${targetDateISO}. A recurring task cannot duplicate on the same day.`,
-                );
-                return;
-              }
-            }
-          }
-
           setPendingScope(null);
           applyEdit(task.id, dateISO, changes, scope);
         };
